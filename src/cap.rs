@@ -1822,15 +1822,13 @@ fn strip_sender_clause(text: &str, sender: &str) -> String {
         .join("\n")
 }
 
-async fn synthesize_cap_tts_audio(
-    config: &Config,
-    alert: &CapAlert,
-    event_code: &str,
-) -> Result<Option<PathBuf>> {
-    info!(
-        "Synthesizing CAP TTS audio for alert {} ({})",
-        alert.identifier, event_code
-    );
+/// The E2T sentence a narrated alert opens with. CAP-CP alerts have none: they are read as the
+/// issuer wrote them, description and instructions only.
+fn tts_opening_sentence(config: &Config, alert: &CapAlert) -> Option<String> {
+    if alert.canadian {
+        return None;
+    }
+
     let timezone = config.timezone.to_string();
     let alert_prefix_raw = build_eas_text(alert, timezone.as_str(), &config.endec_mode);
 
@@ -1853,19 +1851,29 @@ async fn synthesize_cap_tts_audio(
         } else {
             alert_prefix
         };
-    let alert_prefix = if config.tts_read_callsign {
-        alert_prefix
-    } else {
-        let header = build_cap_raw_header(
-            &alert.originator_code,
-            &alert.event_code,
-            &alert.fips,
-            alert.sent,
-            alert.expires,
-            &alert.source_url,
-        );
-        strip_sender_clause(&alert_prefix, raw_header_sender(&header))
-    };
+    if config.tts_read_callsign {
+        return Some(alert_prefix);
+    }
+    let header = build_cap_raw_header(
+        &alert.originator_code,
+        &alert.event_code,
+        &alert.fips,
+        alert.sent,
+        alert.expires,
+        &alert.source_url,
+    );
+    Some(strip_sender_clause(
+        &alert_prefix,
+        raw_header_sender(&header),
+    ))
+}
+
+/// Everything a narrated alert says, or `None` when it has no description to read.
+fn cap_tts_text(config: &Config, alert: &CapAlert) -> Option<String> {
+    let description = alert.description.trim();
+    if description.is_empty() {
+        return None;
+    }
 
     // One dictionary for everything that gets spoken, whatever the engine.
     let replacements = TtsReplacements::load(
@@ -1876,19 +1884,53 @@ async fn synthesize_cap_tts_audio(
         Some(table) => table.apply_to_prose(text),
         None => text.to_string(),
     };
-    let alert_prefix = respell(&alert_prefix);
+    let alert_prefix = tts_opening_sentence(config, alert)
+        .map(|sentence| respell(&sentence))
+        .unwrap_or_default();
 
-    let description = alert.description.trim();
-
-    let instructions = alert
+    // The raw description too: the spoken one has its times expanded, so an instruction quoting
+    // a time would no longer match it.
+    let deduped_instructions = alert
         .instructions
         .as_deref()
         .map(str::trim)
-        .filter(|text| !text.is_empty());
+        .filter(|text| !text.is_empty())
+        .map(|instr| deduplicate_instructions(&[description, &alert.description_raw], instr))
+        .filter(|s| !s.is_empty());
 
-    if description.is_empty() {
+    let use_spell_tags = config.tts_engine == "speechify";
+    let spoken_description = normalize_text_for_speech(&respell(description), use_spell_tags);
+    let spoken_instructions = deduped_instructions
+        .as_deref()
+        .map(|instr| normalize_text_for_speech(&respell(instr), use_spell_tags))
+        .unwrap_or_default();
+
+    let text = [
+        alert_prefix.as_str(),
+        spoken_description.as_str(),
+        spoken_instructions.as_str(),
+    ]
+    .iter()
+    .map(|part| part.trim())
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    Some(text)
+}
+
+async fn synthesize_cap_tts_audio(
+    config: &Config,
+    alert: &CapAlert,
+    event_code: &str,
+) -> Result<Option<PathBuf>> {
+    info!(
+        "Synthesizing CAP TTS audio for alert {} ({})",
+        alert.identifier, event_code
+    );
+
+    let Some(tts_text) = cap_tts_text(config, alert) else {
         return Ok(None);
-    }
+    };
 
     let tts_name = format!(
         "cap_tts_{}_{}_{}.wav",
@@ -1910,18 +1952,6 @@ async fn synthesize_cap_tts_audio(
         }
     };
 
-    let deduped_instructions = instructions
-        .map(|instr| deduplicate_instructions(description, instr))
-        .filter(|s| !s.is_empty());
-
-    let use_spell_tags = config.tts_engine == "speechify";
-    let spoken_description = normalize_text_for_speech(&respell(description), use_spell_tags);
-    let spoken_instructions = deduped_instructions
-        .as_deref()
-        .map(|instr| normalize_text_for_speech(&respell(instr), use_spell_tags))
-        .unwrap_or_default();
-
-    let tts_text = format!("{alert_prefix} {spoken_description} {spoken_instructions}");
     // Exactly what the engine is handed, so a replacement that misfires can be seen, not guessed.
     debug!(
         "CAP TTS text for alert {} ({}): {}",
@@ -2780,24 +2810,27 @@ async fn read_wav_i16(path: &Path) -> Result<(u32, Vec<i16>)> {
     .await?
 }
 
-fn deduplicate_instructions(description: &str, instructions: &str) -> String {
-    let desc_sentences: Vec<&str> = description
-        .split('.')
-        .map(str::trim)
+/// Drops each instruction sentence already present in any of `descriptions`, ignoring case and
+/// how whitespace is laid out.
+fn deduplicate_instructions(descriptions: &[&str], instructions: &str) -> String {
+    let comparable = |sentence: &str| {
+        sentence
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let desc_sentences: HashSet<String> = descriptions
+        .iter()
+        .flat_map(|description| description.split('.'))
+        .map(comparable)
         .filter(|s| !s.is_empty())
         .collect();
 
     let kept: Vec<&str> = instructions
         .split('.')
         .map(str::trim)
-        .filter(|sentence| {
-            if sentence.is_empty() {
-                return false;
-            }
-            !desc_sentences
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(sentence))
-        })
+        .filter(|sentence| !sentence.is_empty() && !desc_sentences.contains(&comparable(sentence)))
         .collect();
 
     if kept.is_empty() {
@@ -2888,7 +2921,16 @@ fn build_eas_text(alert: &CapAlert, timezone: &str, endec_mode: &str) -> String 
         alert.description.clone()
     };
 
-    let eas_text = crate::e2t_ng::E2T(&header, endec_mode, alert.canadian, Some(timezone));
+    // A CAP-CP header carries only the nearest SAME analog of the event, so the sentence names
+    // the issuer's own event instead.
+    let event_name = alert.canadian.then_some(alert.event_text.as_str());
+    let eas_text = crate::e2t_ng::e2t_with_event_name(
+        &header,
+        endec_mode,
+        alert.canadian,
+        Some(timezone),
+        event_name,
+    );
     if eas_text == "Invalid EAS header format" || eas_text.trim().is_empty() {
         warn!(
             "E2T-NG failed to generate EAS text for CAP header {}, using fallback text.",
@@ -5101,7 +5143,7 @@ mod tests {
     fn deduplicate_instructions_removes_repeated_sentences() {
         let description = "National Weather Service: TORNADO WARNING in this area until 7:15 PM EDT. Take shelter now in a basement or an interior room on the lowest floor of a sturdy building. If you are outdoors, in a mobile home, or in a vehicle, move to the closest substantial shelter and protect yourself from flying debris. Check media.";
         let instructions = "TAKE COVER NOW! Move to a basement or an interior room on the lowest floor of a sturdy building. Avoid windows. If you are outdoors, in a mobile home, or in a vehicle, move to the closest substantial shelter and protect yourself from flying debris.";
-        let result = deduplicate_instructions(description, instructions);
+        let result = deduplicate_instructions(&[description], instructions);
         assert_eq!(
             result,
             "TAKE COVER NOW! Move to a basement or an interior room on the lowest floor of a sturdy building. Avoid windows."
@@ -5112,7 +5154,7 @@ mod tests {
     fn deduplicate_instructions_keeps_all_when_no_overlap() {
         let description = "A tornado warning has been issued.";
         let instructions = "Seek shelter immediately. Stay away from windows.";
-        let result = deduplicate_instructions(description, instructions);
+        let result = deduplicate_instructions(&[description], instructions);
         assert_eq!(result, "Seek shelter immediately. Stay away from windows.");
     }
 
@@ -5120,7 +5162,99 @@ mod tests {
     fn deduplicate_instructions_empty_when_fully_duplicated() {
         let description = "Take cover now. Move to shelter.";
         let instructions = "Take cover now. Move to shelter.";
-        let result = deduplicate_instructions(description, instructions);
+        let result = deduplicate_instructions(&[description], instructions);
         assert_eq!(result, "");
+    }
+
+    #[test]
+    fn deduplicate_instructions_checks_every_description_whatever_the_spacing() {
+        let spoken = "Heat warning in effect. Highs near 34 at three o'clock PM.";
+        let raw = "Heat warning in effect.  Highs near 34 at 3:00 PM.";
+        let instructions = "Highs near\n34 at 3:00 PM. Drink water.";
+        assert_eq!(
+            deduplicate_instructions(&[spoken, raw], instructions),
+            "Drink water."
+        );
+    }
+
+    fn capcp_public_test() -> CapAlert {
+        let xml = r#"<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>TEST-CANADIAN-PEP</identifier>
+  <sender>NAADS-Feed@pelmorex.com</sender>
+  <sent>2026-11-20T14:00:00-00:00</sent>
+  <status>Actual</status>
+  <msgType>Alert</msgType>
+  <info>
+    <language>en-CA</language>
+    <category>Other</category>
+    <event>Broadcast Intrusive Test</event>
+    <eventCode>
+      <valueName>profile:CAP-CP:Event:0.4</valueName>
+      <value>testMessage</value>
+    </eventCode>
+    <expires>2026-11-20T15:00:00-00:00</expires>
+    <description>This is a test of the Alert Ready system.</description>
+    <instruction>No action is required. Stay tuned.</instruction>
+    <area>
+      <areaDesc>Toronto</areaDesc>
+      <geocode>
+        <valueName>profile:CAP-CP:Location:0.3</valueName>
+        <value>3520005</value>
+      </geocode>
+    </area>
+  </info>
+</alert>"#;
+        crate::cap_cp::parse_capcp_alert(
+            xml,
+            "naad://streaming1.naad-adna.pelmorex.com:8080#TEST-CANADIAN-PEP",
+            &["en".to_string()],
+        )
+        .expect("parsed CAP-CP alert")
+        .alert
+    }
+
+    #[test]
+    fn capcp_e2t_names_the_canadian_government_and_the_issuers_event_in_every_mode() {
+        let alert = capcp_public_test();
+        assert_eq!(alert.originator_code, "PEP");
+        assert_eq!(alert.event_code, "NPT");
+
+        for mode in crate::e2t_ng::known_endec_modes() {
+            let text = build_eas_text(&alert, "UTC", &mode).to_ascii_uppercase();
+            assert!(!text.contains("PRIMARY ENTRY POINT"), "{mode}: {text}");
+            assert!(!text.contains("UNITED STATES GOVERNMENT"), "{mode}: {text}");
+            assert!(!text.contains("NATIONAL PERIODIC TEST"), "{mode}: {text}");
+            assert!(text.contains("BROADCAST INTRUSIVE TEST"), "{mode}: {text}");
+            // TFT words a test as "has been issued" and GORMAN never names an originator.
+            if mode != "TFT" && mode != "GORMAN" {
+                assert!(text.contains("THE CANADIAN GOVERNMENT"), "{mode}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn capcp_narration_is_only_the_description_and_new_instructions() {
+        let config = Config::safe_internal_defaults();
+        let alert = capcp_public_test();
+        assert!(tts_opening_sentence(&config, &alert).is_none());
+
+        let text = cap_tts_text(&config, &alert).expect("narration");
+        assert!(text.starts_with("Toronto."), "{text}");
+        assert!(!text.contains("Canadian Government"), "{text}");
+        assert!(!text.contains("has issued"), "{text}");
+        assert_eq!(text.matches("No action is required").count(), 1, "{text}");
+        assert!(text.trim_end().ends_with("Stay tuned."), "{text}");
+    }
+
+    #[test]
+    fn ipaws_narration_still_opens_with_the_e2t_sentence() {
+        let config = Config::safe_internal_defaults();
+        let alert = parse_cap_alert(
+            include_str!("../tests/fixtures/cap_alert_valid.xml"),
+            "https://alerts.example/valid",
+        )
+        .expect("alert");
+        let opening = tts_opening_sentence(&config, &alert).expect("opening sentence");
+        assert!(opening.to_ascii_lowercase().contains("issued"), "{opening}");
     }
 }
