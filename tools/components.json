@@ -203,33 +203,33 @@
             "project_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "source_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "github": "wagwan-piffting-blud/ENDEC_Dave",
-            "release_tag": "2026.11.01",
+            "release_tag": "v2026.11.29",
             "install": "binary",
             "feature": "TTS_ENGINE \"loquendo\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "loqdave-windows-amd64.exe",
-                    "sha256": "7978e10221e608528c15fb840b7fefeff9910c663169997e1e5250c9c34933e0"
+                    "sha256": "a6998324a49154c1eaf50b6d757a5bab2c5ad3a79dd49e8c8f0e54bd776bf5c7"
                 },
                 "linux-x86_64": {
                     "asset": "loqdave-linux-amd64",
-                    "sha256": "0054594198e042072a077e5be3043dc884748b99e667502bc2bfd284f0d03e8f"
+                    "sha256": "d44f9eb5ba399c85bc0e79f22ef419dc0a4880a9d15b3a2115413a4720dd7f61"
                 },
                 "linux-aarch64": {
                     "asset": "loqdave-linux-arm64",
-                    "sha256": "a37e2675ef842c87689faa19cb0b17c26bb03536879212d5029791c2f94e3d34"
+                    "sha256": "fad56bb76dfb2894ca04880605819a725ef921b62cfdff49a2f66b8ea009b72a"
                 },
                 "linux-armv7": {
                     "asset": "loqdave-linux-armv7",
-                    "sha256": "0d7c4c04477945e938bacb2e8bc5ec4f8c0beb24f95bd4dbc42335009455c2be"
+                    "sha256": "83c811023b8648f368b61097b4b67eaab883ccb6d561ac2a5989e85066ccac1c"
                 },
                 "macos-aarch64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1c2fb0c0c8883bd6feecea1ab12189482a5bfb8ba9368e3cb8af02869a87e980"
+                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
                 },
                 "macos-x86_64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1c2fb0c0c8883bd6feecea1ab12189482a5bfb8ba9368e3cb8af02869a87e980"
+                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
                 }
             }
         },
