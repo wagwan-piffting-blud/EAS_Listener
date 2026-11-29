@@ -271,7 +271,13 @@ pub async fn send_alert_webhook(
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let event_code = &data.event_code;
-    let event_title = determine_event_title(event_code);
+    // A CAP-CP code is only the nearest SAME analog; the alert carries the issuer's own name.
+    let event_title = match data.event_text.trim() {
+        name if source == crate::notifications::Source::Naad && !name.is_empty() => {
+            name.to_string()
+        }
+        _ => determine_event_title(event_code),
+    };
     let originator_code = &data.originator;
     let originator = determine_originator_name(originator_code);
     let apprise_title = format!(

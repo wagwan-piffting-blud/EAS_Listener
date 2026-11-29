@@ -68,7 +68,8 @@ pub fn user_name(_uid: u32) -> Option<String> {
 const LEGACY_DOCKER_ROOT: &str = "/app";
 /// The file whose presence marks a directory as a populated install root.
 const ROOT_MARKER: &str = "config.json";
-const MAX_TARGET_WALK_UP: usize = 4;
+/// Deep enough for Cargo 1.100's test binaries at target/<triple>/<profile>/build/<pkg>/<hash>/out.
+const MAX_TARGET_WALK_UP: usize = 8;
 pub const DEFAULT_INSTANCE: &str = "default";
 const MAX_INSTANCE_NAME: usize = 40;
 /// Folders beside the instances that hold what they share, so never an instance's name.
@@ -546,8 +547,9 @@ fn env_dir_override(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// cargo drops binaries in target/<profile>/ and test binaries in target/<profile>/deps/, neither
-/// of which holds the assets; the crate root above the target directory does.
+/// cargo drops binaries in target/<profile>/ and test binaries deeper inside it (deps/, or
+/// build/<pkg>/<hash>/out/ since Cargo 1.100), none of which holds the assets; the crate root
+/// above the target directory does.
 fn crate_root_above_target(exe_dir: &Path) -> Option<PathBuf> {
     let mut cursor = exe_dir;
     for _ in 0..MAX_TARGET_WALK_UP {
@@ -602,6 +604,18 @@ mod tests {
         );
         assert_eq!(
             crate_root_above_target(Path::new("/src/eas-listener/target/debug/deps")),
+            Some(PathBuf::from("/src/eas-listener"))
+        );
+        assert_eq!(
+            crate_root_above_target(Path::new(
+                "/src/eas-listener/target/release/build/eas_listener/a8dc20c9ebc86466/out"
+            )),
+            Some(PathBuf::from("/src/eas-listener"))
+        );
+        assert_eq!(
+            crate_root_above_target(Path::new(
+                "/src/eas-listener/target/x86_64-unknown-linux-gnu/release/build/eas_listener/a8dc20c9ebc86466/out"
+            )),
             Some(PathBuf::from("/src/eas-listener"))
         );
         assert_eq!(

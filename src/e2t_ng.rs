@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 const INVALID_HEADER_FORMAT: &str = "Invalid EAS header format";
+/// Every mode's name for PEP in Canadian mode, in place of the US Primary Entry Point wording.
+pub const CANADIAN_PEP_NAME: &str = "The Canadian Government";
 
 const MONTH_NAMES: [&str; 12] = [
     "January",
@@ -928,12 +930,36 @@ fn format_location(location_code: &str, is_last_item: bool, total_locations: usi
     }
 }
 
-fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool) -> String {
+fn with_indefinite_article(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if ["a ", "an ", "the "]
+        .iter()
+        .any(|article| lower.starts_with(article))
+    {
+        return name.to_string();
+    }
+    let article = match lower.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    };
+    format!("{article} {name}")
+}
+
+fn humanize_eas(
+    eas: &ParsedEas,
+    endec_emulation_mode: &str,
+    canadian_mode: bool,
+    event_name: Option<&str>,
+) -> String {
     let sender = eas.sender_id.trim().to_string();
     let mut normal_originator =
         lookup_same("ORGS", &eas.originator, false).unwrap_or_else(|| eas.originator.clone());
-    let normal_event_code =
-        lookup_same("EVENTS", &eas.event_code, false).unwrap_or_else(|| eas.event_code.clone());
+    let normal_event_code = match event_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => with_indefinite_article(name),
+        None => {
+            lookup_same("EVENTS", &eas.event_code, false).unwrap_or_else(|| eas.event_code.clone())
+        }
+    };
 
     let mut fips_context = build_fips_context(&eas.locations, canadian_mode);
 
@@ -967,7 +993,7 @@ fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool
                 format!(
                     "{}: {}",
                     mode_name,
-                    humanize_eas(eas, &mode_name, canadian_mode)
+                    humanize_eas(eas, &mode_name, canadian_mode, event_name)
                 )
             })
             .collect::<Vec<_>>()
@@ -989,6 +1015,9 @@ fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool
 
     if canadian_mode && eas.originator == "WXR" {
         normal_originator = "Environment Canada".to_string();
+    }
+    if canadian_mode && eas.originator == "PEP" {
+        normal_originator = CANADIAN_PEP_NAME.to_string();
     }
 
     match mode.as_str() {
@@ -1053,7 +1082,7 @@ fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool
                 org_text = "An EAS Participant".to_string();
             }
             // Rev96 wording, which is also what its HelloTTS front end recognises.
-            if eas.originator == "PEP" {
+            if eas.originator == "PEP" && !canadian_mode {
                 org_text = "The United States Government".to_string();
             }
             if eas.originator == "EAN" {
@@ -1285,7 +1314,7 @@ fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool
                 org_text = "A broadcast or cable system".to_string();
             } else if eas.originator == "CIV" {
                 org_text = "A civil authority".to_string();
-            } else if eas.originator == "PEP" {
+            } else if eas.originator == "PEP" && !canadian_mode {
                 org_text = "THE PRIMARY ENTRY POINT EAS SYSTEM".to_string();
             }
 
@@ -1329,7 +1358,7 @@ fn humanize_eas(eas: &ParsedEas, endec_emulation_mode: &str, canadian_mode: bool
                 org_text = "A broadcast or cable system".to_string();
             } else if eas.originator == "CIV" {
                 org_text = "A civil authority".to_string();
-            } else if eas.originator == "PEP" {
+            } else if eas.originator == "PEP" && !canadian_mode {
                 org_text = "THE PRIMARY ENTRY POINT EAS SYSTEM".to_string();
             }
 
@@ -1523,13 +1552,25 @@ pub fn E2T(
     canadian_mode: bool,
     timezone: Option<&str>,
 ) -> String {
+    e2t_with_event_name(same_header, endec_mode, canadian_mode, timezone, None)
+}
+
+/// E2T with `event_name` read in place of the header's event code, for CAP-CP alerts whose code
+/// is only the nearest SAME analog of the issuer's own event.
+pub fn e2t_with_event_name(
+    same_header: &str,
+    endec_mode: &str,
+    canadian_mode: bool,
+    timezone: Option<&str>,
+    event_name: Option<&str>,
+) -> String {
     let Some(parsed) = parse_header(same_header) else {
         return INVALID_HEADER_FORMAT.to_string();
     };
 
     let timezone_override = explicit_timezone_override(timezone);
     with_timezone_override(timezone_override, || {
-        humanize_eas(&parsed, endec_mode, canadian_mode)
+        humanize_eas(&parsed, endec_mode, canadian_mode, event_name)
     })
 }
 

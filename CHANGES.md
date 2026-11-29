@@ -1,5 +1,15 @@
 # EAS Listener Changelog
 
+## v0.45.0: Released 2026-11-29
+
+- **Fix CAP-CP alert code parsing.** The listener now properly parses CAP-CP alert codes, which are used to identify the type of alert being sent. Previously, CAP-CP would use the nearest SAME alert code for US events, this is no longer the case.
+
+- **CAP-CP now only reads the description, not the header.** The listener now only reads the description of CAP-CP alerts, which is where the relevant information is contained. Previously, the listener would also read the ENDEC-style header of CAP-CP alerts, which was unnecessary. This change ensures that users receive the correct information from CAP-CP alerts and can distinguish them from other types of alerts.
+
+- **Remove unused cargo dependencies.** The listener now has a smaller dependency tree, which reduces the size of the binary and improves performance.
+
+- **Fix some minor CI path issues.**
+
 ## v0.44.0: Released 2026-11-02
 
 - **Fix issue #15.** Thanks to GitHub user @maxbaykowski for reporting this issue. The issue was that first-time setup was not possible to perform outside of the machine used to set EAS Listener up on, making it difficult for users to set up the application on a different machine. This is now resolved, and the setup process can now be completed on any machine (binds to all interfaces instead of just 127.0.0.1).

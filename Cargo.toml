@@ -1,6 +1,6 @@
 [package]
 name = "eas_listener"
-version = "0.44.0"
+version = "0.45.0"
 edition = "2021"
 
 [features]
@@ -26,7 +26,6 @@ anyhow = "1.0"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde", "clock", "std"] }
 chrono-tz = "0.9"
-dotenvy = "0.15"
 phf = { version = "0.11", features = ["macros"] }
 rubato = "0.14"
 tracing = "0.1"
@@ -35,7 +34,6 @@ tracing-appender = "0.2"
 # `sync` for BroadcastStream, which the alert stream sends its pages to each listener through.
 tokio-stream = { version = "0.1", features = ["sync"] }
 crossbeam-channel = "0.5"
-Inflector = "0.11.4"
 lazy_static = "1.5.0"
 base64 = "0.22.1"
 tower-http = { version = "0.6.6", features = ["cors", "fs"] }
