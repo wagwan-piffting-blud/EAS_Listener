@@ -30,6 +30,10 @@
       <value>Yes</value>
     </parameter>
     <parameter>
+      <valueName>layer:EC-MSC-SMC:1.1:Alert_Name</valueName>
+      <value>tornado warning</value>
+    </parameter>
+    <parameter>
       <valueName>layer:SOREM:1.0:Broadcast_Text</valueName>
       <value>A tornado warning is in effect for southern Ontario. Take shelter immediately.</value>
     </parameter>
@@ -70,6 +74,10 @@
     <parameter>
       <valueName>layer:SOREM:1.0:Broadcast_Immediately</valueName>
       <value>Yes</value>
+    </parameter>
+    <parameter>
+      <valueName>layer:EC-MSC-SMC:1.1:Alert_Name</valueName>
+      <value>avertissement de tornade</value>
     </parameter>
     <parameter>
       <valueName>layer:SOREM:1.0:Broadcast_Text</valueName>

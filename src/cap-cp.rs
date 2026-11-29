@@ -70,6 +70,14 @@ const SOREM_BROADCAST_IMMEDIATE_KEY: &str = "broadcastimmediate";
 const SOREM_WIRELESS_IMMEDIATE_KEY: &str = "wirelessimmediate";
 const SOREM_BROADCAST_TEXT: &str = "layer:SOREM:1.0:Broadcast_Text";
 const EC_NEWLY_ACTIVE_AREAS: &str = "layer:EC-MSC-SMC:1.1:Newly_Active_Areas";
+// Environment Canada's full alert name ("tornado warning"), where <event> says only "tornado".
+// Matched like the SOREM flags, so the layer version can move.
+const EC_LAYER_KEY: &str = "layerecmscsmc";
+const EC_ALERT_NAME_KEY: &str = "alertname";
+const CAPCP_FALLBACK_EVENT_TEXT: &str = "CAP-CP Alert";
+const TITLE_CASE_MINOR_WORDS: &[&str] = &[
+    "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to",
+];
 const CAPCP_FALLBACK_EVENT_CODE: &str = "CEM";
 const CAPCP_FALLBACK_ORIGINATOR_CODE: &str = "CIV";
 // Alert Ready's public awareness tests go out as testMessage with status Actual; status Test is
@@ -84,8 +92,6 @@ struct SameCaResource {
     same: HashMap<String, String>,
     #[serde(rename = "ORGS")]
     orgs: HashMap<String, String>,
-    #[serde(rename = "EVENTS")]
-    events: HashMap<String, String>,
 }
 
 static SAME_CA: Lazy<SameCaResource> = Lazy::new(|| {
@@ -1275,10 +1281,10 @@ pub(crate) fn parse_capcp_alert(
     let sender_name =
         child_text(root, "senderName").or_else(|| child_text(info_node, "senderName"));
 
+    // The code is only the nearest SAME analog, kept for the header, filters and routing; what the
+    // alert is called everywhere it is shown or read is the issuer's own event.
     let event_code = capcp_event_code(info_node, &status);
-    let event_text = capcp_event_title(&event_code)
-        .or_else(|| child_text(info_node, "event"))
-        .unwrap_or_else(|| "CAP-CP Alert".to_string());
+    let event_text = capcp_event_name(info_node, &language);
 
     let originator_code = capcp_originator_code(info_node, &event_code);
     // The test is the Government of Canada's whoever relays it, so NAAD's senderName gives way.
@@ -1537,19 +1543,84 @@ fn dedupe_codes(codes: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn capcp_event_title(event_code: &str) -> Option<String> {
-    let key = event_code.trim().to_ascii_uppercase();
-    let title = SAME_CA.events.get(key.as_str())?.trim();
+/// The event as its issuer named it: Environment Canada's alert name, else `<event>`, else the
+/// CAP-CP event code spelled out.
+fn capcp_event_name(info_node: Node<'_, '_>, language: &str) -> String {
+    let named = info_node
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "parameter")
+        .find(|parameter| {
+            child_text(*parameter, "valueName").is_some_and(|name| {
+                let name = normalize_value_name(&name);
+                name.starts_with(EC_LAYER_KEY) && name.ends_with(EC_ALERT_NAME_KEY)
+            })
+        })
+        .and_then(|parameter| child_text(parameter, "value"))
+        .or_else(|| child_text(info_node, "event"))
+        .or_else(|| {
+            info_node
+                .children()
+                .filter(|node| node.is_element() && node.tag_name().name() == "eventCode")
+                .find_map(|container| value_for_prefixed_name(container, CAPCP_EVENT_VALUE_PREFIX))
+                .map(|code| split_camel_case(&code))
+        });
 
-    let without_article = title
-        .strip_prefix("an ")
-        .or_else(|| title.strip_prefix("a "))
-        .or_else(|| title.strip_prefix("An "))
-        .or_else(|| title.strip_prefix("A "))
-        .unwrap_or(title)
-        .trim();
+    match named {
+        Some(name) if !name.trim().is_empty() => display_event_name(&name, language),
+        _ => CAPCP_FALLBACK_EVENT_TEXT.to_string(),
+    }
+}
 
-    (!without_article.is_empty()).then(|| without_article.to_string())
+fn split_camel_case(code: &str) -> String {
+    let mut words = String::with_capacity(code.len() + 4);
+    let mut previous: Option<char> = None;
+    for ch in code.trim().chars() {
+        let boundary = match previous {
+            Some(prev) => {
+                (ch.is_uppercase() && !prev.is_uppercase())
+                    || (ch.is_alphabetic() && prev.is_ascii_digit())
+            }
+            None => false,
+        };
+        if boundary {
+            words.push(' ');
+        }
+        words.push(ch);
+        previous = Some(ch);
+    }
+    words.to_lowercase()
+}
+
+/// Casing an issuer chose is kept. All-lowercase names (Environment Canada sends them that way)
+/// are title-cased in English and sentence-cased otherwise.
+fn display_event_name(name: &str, language: &str) -> String {
+    let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().any(char::is_uppercase) {
+        return collapsed;
+    }
+    if language != "en" {
+        return capitalize_first(&collapsed);
+    }
+    collapsed
+        .split(' ')
+        .enumerate()
+        .map(|(index, word)| {
+            if index > 0 && TITLE_CASE_MINOR_WORDS.contains(&word) {
+                word.to_string()
+            } else {
+                capitalize_first(word)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 pub(crate) fn capcp_originator_name(originator_code: &str) -> Option<String> {
@@ -2059,6 +2130,7 @@ mod tests {
         assert_eq!(parsed.language, "fr");
         assert!(parsed.language_matched);
         assert!(parsed.alert.description_raw.contains("tornade"));
+        assert_eq!(parsed.alert.event_text, "Avertissement de tornade");
     }
 
     #[test]
@@ -2106,7 +2178,75 @@ mod tests {
         let parsed =
             parse_capcp_alert(xml, "naad://test", &languages(&["en"])).expect("parsed alert");
         assert_eq!(parsed.alert.event_code, "BZW");
+        assert_eq!(parsed.alert.event_text, "Blizzard");
         assert_eq!(parsed.alert.originator_code, "WXR");
+    }
+
+    fn event_name_of(info_body: &str) -> String {
+        let xml = format!(
+            r#"<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>TEST-EVENT-NAME</identifier>
+  <sender>test@example.ca</sender>
+  <msgType>Alert</msgType>
+  <info>
+    <language>en-CA</language>
+    {info_body}
+  </info>
+</alert>"#
+        );
+        parse_capcp_alert(&xml, "naad://test", &languages(&["en"]))
+            .expect("parsed alert")
+            .alert
+            .event_text
+    }
+
+    #[test]
+    fn capcp_event_names_are_the_issuers_own() {
+        let heat_code = "<eventCode><valueName>profile:CAP-CP:Event:0.4</valueName>\
+            <value>heat</value></eventCode>";
+
+        // heat maps to SVS, a Severe Weather Statement; none of that is what the issuer sent.
+        assert_eq!(
+            event_name_of(&format!(
+                "<event>heat</event>{heat_code}<parameter>\
+                 <valueName>layer:EC-MSC-SMC:1.1:Alert_Name</valueName>\
+                 <value>heat warning</value></parameter>"
+            )),
+            "Heat Warning"
+        );
+        assert_eq!(
+            event_name_of(&format!("<event>heat</event>{heat_code}")),
+            "Heat"
+        );
+        assert_eq!(event_name_of("<event>AMBER Alert</event>"), "AMBER Alert");
+        assert_eq!(
+            event_name_of("<event>risk of   drowning</event>"),
+            "Risk of Drowning"
+        );
+        assert_eq!(
+            event_name_of(
+                "<eventCode><valueName>profile:CAP-CP:Event:0.4</valueName>\
+                 <value>airQuality</value></eventCode>"
+            ),
+            "Air Quality"
+        );
+        assert_eq!(
+            event_name_of(
+                "<eventCode><valueName>profile:CAP-CP:Event:0.4</valueName>\
+                 <value>911Service</value></eventCode>"
+            ),
+            "911 Service"
+        );
+        assert_eq!(event_name_of("<category>Other</category>"), "CAP-CP Alert");
+    }
+
+    #[test]
+    fn non_english_event_names_are_sentence_cased() {
+        assert_eq!(
+            display_event_name("avertissement de chaleur", "fr"),
+            "Avertissement de chaleur"
+        );
+        assert_eq!(display_event_name("Alerte AMBER", "fr"), "Alerte AMBER");
     }
 
     #[test]
@@ -2129,6 +2269,7 @@ mod tests {
         let parsed =
             parse_capcp_alert(xml, "naad://test", &languages(&["en"])).expect("parsed alert");
         assert_eq!(parsed.alert.event_code, "CEM");
+        assert_eq!(parsed.alert.event_text, "Something New");
         assert_eq!(parsed.alert.originator_code, "CIV");
         assert_eq!(parsed.alert.fips, vec!["000000".to_string()]);
     }
@@ -2185,11 +2326,12 @@ mod tests {
         let public =
             parse_capcp_alert(&xml("Actual"), "naad://test", &languages(&["en"])).expect("parsed");
         assert_eq!(public.alert.event_code, "NPT");
-        assert_eq!(public.alert.event_text, "National Periodic Test");
+        assert_eq!(public.alert.event_text, "Test");
         assert_eq!(public.alert.originator_code, "PEP");
+        // Same wording as E2T's, so the originator field and the sentence agree.
         assert_eq!(
             public.alert.sender_name.as_deref(),
-            Some("The Government of Canada")
+            Some(crate::e2t_ng::CANADIAN_PEP_NAME)
         );
 
         let system =
@@ -2391,13 +2533,12 @@ mod tests {
     }
 
     #[test]
-    fn capcp_titles_come_from_canadian_same_data() {
-        assert_eq!(capcp_event_title("TOR").as_deref(), Some("Tornado Warning"));
+    fn capcp_originators_come_from_canadian_same_data() {
         assert_eq!(
             capcp_originator_name("WXR").as_deref(),
             Some("Environment Canada")
         );
-        assert!(capcp_event_title("ZZZ").is_none());
+        assert!(capcp_originator_name("ZZZ").is_none());
     }
 
     #[test]
@@ -2651,7 +2792,13 @@ mod tests {
         // Pinned rather than read from the ambient config: this is about Canadian SAME data
         // resolving to Canadian names, and the wording asserted below is the default mode's.
         let header = build_capcp_raw_header(&parsed.alert);
-        let humanized = crate::e2t_ng::E2T(&header, "default", true, Some("UTC"));
+        let humanized = crate::e2t_ng::e2t_with_event_name(
+            &header,
+            "default",
+            true,
+            Some("UTC"),
+            Some(&parsed.alert.event_text),
+        );
 
         assert_ne!(humanized, "Invalid EAS header format");
         assert!(
