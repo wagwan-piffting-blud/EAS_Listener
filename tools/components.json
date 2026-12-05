@@ -165,33 +165,33 @@
             "project_url": "https://github.com/wagwan-piffting-blud/cep6-rs",
             "source_url": "https://github.com/wagwan-piffting-blud/cep6-rs",
             "github": "wagwan-piffting-blud/cep6-rs",
-            "release_tag": "v2026.11.29",
+            "release_tag": "v2026.12.05.1",
             "install": "binary",
             "feature": "TTS_ENGINE \"cepstral\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "cep6-windows-amd64.exe",
-                    "sha256": "f604cb3b2ecc2d8b9cee342d802a43bbf34fa464efcd65aad7ece7292294e7c7"
+                    "sha256": "c2cedeb7c41d36b245f57f651fa6bae9c5f95dfb95e85422d7a99160510b0cff"
                 },
                 "linux-x86_64": {
                     "asset": "cep6-linux-amd64",
-                    "sha256": "f7d605db330b0e447e187f740578ed17b8a83151d9e8a33a46aad7e10dba3fb9"
+                    "sha256": "2aec529b66cb08ca43929e45adb4e6a27902263721a9b6e913ef1900bfe191cd"
                 },
                 "linux-aarch64": {
                     "asset": "cep6-linux-arm64",
-                    "sha256": "8b048c8f5c8a6709baae195acfef227fc4df005cf5b42fd8f3a4fe4b685f2277"
+                    "sha256": "2e5cec0d2d925958e44e8f9020cc2bf2f503a390ebd024d34fe0c2cfe263f06e"
                 },
                 "linux-armv7": {
                     "asset": "cep6-linux-armv7",
-                    "sha256": "2bb34b71ebca38e918b2bc645af882fbad7a04c759747e028f0bd9093dfeb1be"
+                    "sha256": "b96edd6d5ccd2afa4d073dc4321962049949df042ca4b0ac8ef67232746642fd"
                 },
                 "macos-aarch64": {
                     "asset": "cep6-macos-universal",
-                    "sha256": "bf93e5cac07d5c4385d1ac89f6ac604f997d768c1e89533c44e130beddfab085"
+                    "sha256": "e489bc5e9d67df87b06518af4d0a135d5603d9006b6a19307c5ab405382c9227"
                 },
                 "macos-x86_64": {
                     "asset": "cep6-macos-universal",
-                    "sha256": "bf93e5cac07d5c4385d1ac89f6ac604f997d768c1e89533c44e130beddfab085"
+                    "sha256": "e489bc5e9d67df87b06518af4d0a135d5603d9006b6a19307c5ab405382c9227"
                 }
             }
         },
