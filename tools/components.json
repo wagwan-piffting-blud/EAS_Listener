@@ -203,13 +203,13 @@
             "project_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "source_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "github": "wagwan-piffting-blud/ENDEC_Dave",
-            "release_tag": "v2026.11.29",
+            "release_tag": "v2026.12.05",
             "install": "binary",
             "feature": "TTS_ENGINE \"loquendo\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "loqdave-windows-amd64.exe",
-                    "sha256": "a6998324a49154c1eaf50b6d757a5bab2c5ad3a79dd49e8c8f0e54bd776bf5c7"
+                    "sha256": "e721fa24f731f454815e96574915f8c2dcc3205af167544ab754a7d1b5a2752c"
                 },
                 "linux-x86_64": {
                     "asset": "loqdave-linux-amd64",
@@ -225,11 +225,11 @@
                 },
                 "macos-aarch64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
+                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
                 },
                 "macos-x86_64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
+                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
                 }
             }
         },
