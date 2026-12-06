@@ -83,6 +83,7 @@ impl DbHandle {
         fips: &[String],
         locations: &str,
         source_stream: Option<&str>,
+        source_type: &str,
         duration_hhmm: Option<&str>,
         received_at: &str,
         expires_at: Option<&str>,
@@ -97,6 +98,7 @@ impl DbHandle {
         let fips_json = serde_json::to_string(fips).unwrap_or_else(|_| "[]".to_string());
         let locations = locations.to_string();
         let source_stream = source_stream.map(|s| s.to_string());
+        let source_type = source_type.to_string();
         let duration_hhmm = duration_hhmm.map(|s| s.to_string());
         let received_at = received_at.to_string();
         let expires_at = expires_at.map(|s| s.to_string());
@@ -105,7 +107,7 @@ impl DbHandle {
             let guard = conn.lock().map_err(|e| anyhow::anyhow!("DB mutex poisoned: {}", e))?;
             guard.execute(
                 "INSERT INTO alerts (raw_zczc, eas_text, event_code, event_text, originator_code, originator_name, fips, locations, source_stream, source_type, duration_hhmm, received_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'same', ?10, ?11, ?12)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     raw_zczc,
                     eas_text,
@@ -116,6 +118,7 @@ impl DbHandle {
                     fips_json,
                     locations,
                     source_stream,
+                    source_type,
                     duration_hhmm,
                     received_at,
                     expires_at,
@@ -695,6 +698,7 @@ mod tests {
                     &["000000".to_string()],
                     "Everywhere",
                     None,
+                    "same",
                     Some("0015"),
                     "2026-09-17T18:00:00Z",
                     None,
@@ -798,6 +802,7 @@ mod tests {
                 &["031055".to_string()],
                 "Douglas County",
                 Some("http://stream.example.com"),
+                "same",
                 Some("0030"),
                 "2024-12-04T17:58:45Z",
                 Some("2024-12-04T18:28:45Z"),
@@ -818,6 +823,39 @@ mod tests {
         assert_eq!(raw, "ZCZC-WXR-TOR-031055+0030-1231645-KWO35-");
         assert!(eas.contains("Tornado Warning"));
         assert_eq!(src_type, "same");
+    }
+
+    #[tokio::test]
+    async fn originated_alerts_are_archived_as_originated() {
+        let (handle, _dir) = test_db();
+        let id = handle
+            .insert_same_alert(
+                "ZCZC-EAS-RWT-031055+0015-3382107-EASLSTNR-",
+                "[ORIGINATED BY EAS LISTENER - NOT AN OFFICIAL ALERT] An EAS Participant has issued a Required Weekly Test.",
+                "RWT",
+                "Required Weekly Test",
+                "EAS",
+                "An EAS Participant",
+                &["031055".to_string()],
+                "Douglas County",
+                Some(crate::origination::STREAM_ID),
+                crate::origination::SOURCE_TYPE,
+                Some("0015"),
+                "2026-12-04T21:07:00Z",
+                None,
+            )
+            .await
+            .unwrap();
+
+        let conn = handle.conn.lock().unwrap();
+        let src_type: String = conn
+            .query_row(
+                "SELECT source_type FROM alerts WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(src_type, "originated");
     }
 
     #[tokio::test]
@@ -877,6 +915,7 @@ mod tests {
                 &["031055".to_string()],
                 "Douglas County",
                 None,
+                "same",
                 Some("0030"),
                 "2024-12-04T17:58:45Z",
                 None,
@@ -921,6 +960,7 @@ mod tests {
                 &["031055".to_string()],
                 "Douglas County",
                 None,
+                "same",
                 Some("0030"),
                 "2024-12-04T17:00:00Z",
                 None,
@@ -939,6 +979,7 @@ mod tests {
                 &["031055".to_string()],
                 "Douglas County",
                 None,
+                "same",
                 Some("0030"),
                 "2024-12-04T18:00:00Z",
                 None,

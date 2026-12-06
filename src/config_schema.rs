@@ -369,11 +369,14 @@ pub fn fields() -> Vec<Field> {
             "ICECAST_STREAM_URL_ARRAY",
             "sources",
             "Streams",
-            "Every stream to monitor, one per row. Anything ffmpeg can open works: Icecast, \
-             Shoutcast, HLS or a plain HTTP audio URL. The nickname is what the dashboard shows \
-             instead of the URL. Mark the ones that carry NOAA Weather Radio: the 1050 Hz alert \
-             tone is only listened for on those, so nothing that merely sounds like it can start \
-             a recording elsewhere.",
+            "Every stream to monitor, one per row: an HTTP or HTTPS audio stream such as Icecast \
+             or Shoutcast, carrying MP3, AAC, Ogg Vorbis or FLAC. HLS playlists and Opus are not \
+             supported. A microphone, a line-in or the sound of an \
+             output on this machine works too: Add audio device lists them and adds the one you \
+             pick as an input:// entry (not available in Docker). The nickname is what the \
+             dashboard shows instead of the URL. Mark the ones that carry NOAA Weather Radio: the \
+             1050 Hz alert tone is only listened for on those, so nothing that merely sounds like \
+             it can start a recording elsewhere.",
             Kind::StreamList {
                 nicknames_key: "ICECAST_STREAM_URL_MAPPING",
                 nwr_key: "ICECAST_STREAM_NWR",
@@ -710,6 +713,17 @@ pub fn fields() -> Vec<Field> {
             json!(d.dasdec_url),
         )
         .requires("SHOULD_RELAY_DASDEC"),
+        Field::new(
+            "ORIGINATION_ALLOW_RELAY",
+            "relay",
+            "Relay originated alerts",
+            "Let alerts originated from this dashboard reach the relay destinations above. Off, \
+             they still play on the alert stream and go to notifications, but never to Icecast \
+             or a DASDEC.",
+            Kind::Bool,
+            json!(d.origination_allow_relay),
+        )
+        .requires("SHOULD_RELAY"),
         Field::new(
             "APPRISE_CONFIG_PATH",
             "relay",

@@ -84,6 +84,8 @@ fn content_type(route: &str) -> &'static str {
         Some("ogg") => "audio/ogg",
         Some("wav") => "audio/wav",
         Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }

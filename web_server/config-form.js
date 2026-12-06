@@ -469,7 +469,69 @@
 
             current.forEach((url) => addRow(url, nicknames[url] || "", !nwrDeclared || nwrMarked.includes(url)));
 
-            const actions = el("div", { class: "cfg-list-actions" }, el("button", { type: "button", class: "cfg-mini", text: "Add stream", onclick: () => addRow("", "", !nwrDeclared, true) }));
+            // Microphones, line-ins and outputs on the listener's own machine, as input:// rows.
+            const picker = el("div", { class: "cfg-device-picker", hidden: true });
+
+            function closePicker() {
+                picker.hidden = true;
+                picker.replaceChildren();
+            }
+
+            async function showDevices() {
+                picker.hidden = false;
+                picker.replaceChildren(el("span", { class: "cfg-muted", text: "Looking for audio devices…" }));
+                let listing;
+                try {
+                    listing = await options.fetchJson(options.audioDevicesPath || "/api/audio-devices");
+                } catch (err) {
+                    picker.replaceChildren(el("p", { class: "cfg-note", text: `Could not list audio devices: ${err.message}` }));
+                    return;
+                }
+                const close = el("button", { type: "button", class: "cfg-mini", text: "Close", onclick: closePicker });
+                if (!listing.available) {
+                    picker.replaceChildren(el("div", { class: "cfg-row" }, el("p", { class: "cfg-note", text: listing.reason || "Local audio input is not available here." }), close));
+                    return;
+                }
+
+                const listed = new Set([...rows.children].map((row) => row.querySelector('input[type="text"]').value.trim()));
+                const groups = [["input", "Inputs"], ["output", "Outputs"]].map(([kind, label]) => {
+                    const devices = listing.devices.filter((device) => device.kind === kind);
+                    if (devices.length === 0) return null;
+                    return el("optgroup", { label }, devices.map((device) => el("option", {
+                        value: device.entry,
+                        disabled: listed.has(device.entry),
+                        text: listed.has(device.entry) ? `${device.name} (already listed)` : device.name,
+                    })));
+                });
+                const select = el("select", { class: "cfg-input cfg-select", "aria-label": "Audio device" }, groups);
+                const free = [...select.options].find((option) => !option.disabled);
+                if (free) select.value = free.value;
+                const add = el("button", {
+                    type: "button",
+                    class: "cfg-mini",
+                    text: "Add",
+                    disabled: !free,
+                    onclick: () => {
+                        const device = listing.devices.find((each) => each.entry === select.value);
+                        if (!device || listed.has(device.entry)) return;
+                        addRow(device.entry, device.name, !nwrDeclared);
+                        commit();
+                        closePicker();
+                    },
+                });
+
+                const notes = [listing.note, listing.capture ? `Captured with ${listing.capture}.` : null].filter(Boolean).join(" ");
+                picker.replaceChildren(
+                    listing.devices.length === 0
+                        ? el("div", { class: "cfg-row" }, el("span", { class: "cfg-muted", text: "No audio devices were found." }), close)
+                        : el("div", { class: "cfg-row" }, select, add, close),
+                    notes ? el("p", { class: "cfg-muted", text: notes }) : null,
+                );
+            }
+
+            const actions = el("div", { class: "cfg-list-actions" },
+                el("button", { type: "button", class: "cfg-mini", text: "Add stream", onclick: () => addRow("", "", !nwrDeclared, true) }),
+                el("button", { type: "button", class: "cfg-mini", text: "Add audio device", onclick: showDevices }));
             const defaults = fallback(field);
             if (Array.isArray(defaults) && defaults.length > 0) {
                 const noun = fallbackIsEnvironment(field) ? "the environment's streams" : "the sample stream";
@@ -483,7 +545,7 @@
                     },
                 }));
             }
-            return el("div", { class: "cfg-list" }, rows, actions);
+            return el("div", { class: "cfg-list" }, rows, actions, picker);
         }
 
         function loadSameLookup() {

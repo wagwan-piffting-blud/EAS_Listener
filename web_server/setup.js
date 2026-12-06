@@ -173,6 +173,7 @@
             schema,
             value: {},
             fetchJson,
+            audioDevicesPath: "/api/setup/audio-devices",
             confirmSecrets: ["DASHBOARD_PASSWORD"],
             enforceRequired: true,
             onChange: () => {

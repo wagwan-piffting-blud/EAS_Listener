@@ -70,6 +70,7 @@ amd64 now uses the native `x86_64` build rather than the legacy 32-bit one, so t
 ## Features
 
 - Real-time EAS/SAME message decoding from multiple audio sources (primarily Icecast/Shoutcast streams)
+- Local audio devices as sources too: line-ins, microphones and, where the OS allows, the sound of an output (standalone builds only, not Docker)
 - Includes 1050Hz tone detection for the streams you mark as NOAA Weather Radio, for alerts that are not SAME-toned
 - Optional CAP alert processing with TTS support for CAP alerts that don't have SAME headers (e.g. NWR/IPAWS CAP alerts)
 - Configurable TTS word replacements for CAP alerts to improve readability and pronunciation **(NOTE: does NOT support phoneme codes or SSML tags, only simple word/phrase replacements!)**
@@ -307,7 +308,7 @@ a second:
 
 ```
 touch reload_signal        # re-read config.json and apply it
-touch test_alert_signal    # inject a narrated Required Weekly Test
+touch test_alert_signal    # inject a narrated Practice/Demo Warning (DMO) for your watched locations
 ```
 
 The listener consumes each file by deleting it, so a second `touch` is a second request.
@@ -414,6 +415,44 @@ Not marked as NOAA Weather Radio, so the 1050 Hz tone is ignored on this stream 
 
 The setting is read per chunk of audio, so ticking or clearing a stream takes effect on the next
 reload without restarting the listener.
+
+### Monitoring a sound card, a microphone or an output
+
+A receiver on the machine's line-in, a USB audio interface, a microphone, or whatever the machine
+itself is playing can be monitored like any stream. **Add audio device**, under Streams in the
+configuration form (and in first-run setup), lists what the machine has and adds the one you pick
+as an `input://` entry. That string stands in for a URL everywhere one is used: nicknames, NWR
+marks, notification routing, recording names and the dashboard.
+
+```json
+"ICECAST_STREAM_URL_ARRAY": [
+    "input://pulse/alsa_input.usb-Generic_USB_Audio-00.analog-stereo",
+    "input://pulse/alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+]
+```
+
+| OS      | Entry                                                                       | Captured with                                                                 |
+|---------|-----------------------------------------------------------------------------|-------------------------------------------------------------------------------|
+| Linux   | `input://pulse/<source name>`                                               | `parec` (`pulseaudio-utils`), else `pw-record`, else ffmpeg's `pulse` input   |
+| macOS   | `input://avfoundation/<device name>`                                        | ffmpeg's `avfoundation` input (Homebrew's ffmpeg has it)                      |
+| Windows | `input://wasapi/<input name>`, `input://wasapi-loopback/<output name>`      | WASAPI, built into the binary                                                 |
+
+- **Outputs.** On Linux every output has a monitor source, `<output>.monitor`, served by
+  PulseAudio or PipeWire alike. On Windows an output is captured in loopback. macOS cannot capture
+  an output directly: install a loopback driver such as BlackHole, send the output to it, and add
+  BlackHole as an input.
+- **A missing or unplugged device** is handled like a stream that is down: its card shows why, and
+  the listener keeps retrying and picks the device up again when it returns. On PipeWire it asks the
+  server not to quietly substitute the default microphone.
+- **Linux services.** The capture tools talk to the sound server of the account the listener runs
+  as. Under a systemd unit that is its `User=`, whose PipeWire or PulseAudio has to be running: log
+  that account in, or `loginctl enable-linger <user>`. The listener finds it through
+  `/run/user/<uid>` when the unit sets no `XDG_RUNTIME_DIR`.
+- **macOS is untested.** macOS may ask for microphone access the first time a device is opened.
+- **Docker is not supported.** The container has no access to the host's sound devices, and the
+  image does not pass them through. Add audio device says so there, and an `input://` entry fails
+  with that reason. Run the standalone listener on the machine the device is attached to, or send
+  its audio to the container as a stream.
 
 ### CAP-CP alerts and the Alert Ready tone
 

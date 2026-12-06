@@ -499,9 +499,13 @@
         const safeLastError = escapeHtml(stream.last_error || "-");
         const safeLastAlertCode = escapeHtml(stream.last_alert_received || "");
         const safeStreamNickname = escapeHtml(streamNickname);
-        const streamDisplay = safeStreamNickname
-            ? `<strong>${safeStreamNickname}</strong> <span class="smallertext">(<a href="${safeStreamUrl}" target="_blank" rel="noopener noreferrer" style="color: rgba(243, 245, 249, 0.65) !important;">${safeStreamUrl}</a>)</span>`
+        // A local audio device (input://) has nothing a browser could open.
+        const streamLink = /^input:\/\//i.test(stream.stream_url || "")
+            ? `<span style="color: rgba(243, 245, 249, 0.65);">${safeStreamUrl}</span>`
             : `<a href="${safeStreamUrl}" target="_blank" rel="noopener noreferrer" style="color: rgba(243, 245, 249, 0.65) !important;">${safeStreamUrl}</a>`;
+        const streamDisplay = safeStreamNickname
+            ? `<strong>${safeStreamNickname}</strong> <span class="smallertext">(${streamLink})</span>`
+            : streamLink;
 
         card.innerHTML = `
             <div class="stream-header">
@@ -984,6 +988,7 @@
         card.dataset.recordingFileName = renderData.recordingFileName;
         card.className = `alert-card ${renderData.severity}`;
         card.innerHTML = `
+            ${alert.originated === true ? '<div class="originated-badge">Originated by EAS Listener &mdash; not an official alert</div>' : ""}
             <div class="event-code">${renderData.eventCode}</div>
             <div class="headline">${renderData.eventText}</div>
             <div class="meta">

@@ -410,6 +410,19 @@
     gap: 0.45rem;
 }
 
+.cfg-device-picker {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.cfg-device-picker[hidden] {
+    display: none;
+}
+
 /* Location chips */
 .cfg-fips {
     display: grid;

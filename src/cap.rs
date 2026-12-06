@@ -1844,16 +1844,6 @@ fn tts_opening_sentence(config: &Config, alert: &CapAlert) -> Option<String> {
         alert_prefix_raw.clone()
     };
 
-    // The SAGE's own front end, when Loquendo is standing in for the SAGE's Loquendo.
-    let alert_prefix =
-        if config.tts_engine == "loquendo" && config.endec_mode.eq_ignore_ascii_case("SAGE") {
-            crate::hellotts::rewrite(&alert_prefix)
-        } else {
-            alert_prefix
-        };
-    if config.tts_read_callsign {
-        return Some(alert_prefix);
-    }
     let header = build_cap_raw_header(
         &alert.originator_code,
         &alert.event_code,
@@ -1862,10 +1852,23 @@ fn tts_opening_sentence(config: &Config, alert: &CapAlert) -> Option<String> {
         alert.expires,
         &alert.source_url,
     );
-    Some(strip_sender_clause(
-        &alert_prefix,
-        raw_header_sender(&header),
-    ))
+    Some(speakable_e2t_sentence(config, &alert_prefix, &header))
+}
+
+/// An E2T sentence as narration speaks it: through HelloTTS when Loquendo stands in for a SAGE,
+/// and without `header`'s sender unless `TTS_READ_CALLSIGN` is on.
+pub(crate) fn speakable_e2t_sentence(config: &Config, sentence: &str, header: &str) -> String {
+    // The SAGE's own front end, when Loquendo is standing in for the SAGE's Loquendo.
+    let sentence =
+        if config.tts_engine == "loquendo" && config.endec_mode.eq_ignore_ascii_case("SAGE") {
+            crate::hellotts::rewrite(sentence)
+        } else {
+            sentence.to_string()
+        };
+    if config.tts_read_callsign {
+        return sentence;
+    }
+    strip_sender_clause(&sentence, raw_header_sender(header))
 }
 
 /// Everything a narrated alert says, or `None` when it has no description to read.
@@ -2041,6 +2044,27 @@ pub(crate) async fn synthesize_test_alert_narration(
     // Shared with CAP narration, so a test never runs an engine alongside a real alert's.
     let _guard = cap_tts_synth_lock().lock().await;
     synthesize_tts_samples(config, &text, "test-alert", "RWT").await
+}
+
+/// Narrates an originated alert's script the way CAP narration is spoken: the replacement
+/// dictionary, speech normalisation, and the same engine lock.
+pub(crate) async fn synthesize_origination_narration(
+    config: &Config,
+    script: &str,
+    event_code: &str,
+) -> Result<Option<(u32, Vec<i16>)>> {
+    let replacements = TtsReplacements::load(
+        &crate::paths::cap_tts_replacement_dict(),
+        config.tts_builtin_replacements,
+    );
+    let respelled = match &replacements {
+        Some(table) => table.apply_to_prose(script),
+        None => script.to_string(),
+    };
+    let text = normalize_text_for_speech(&respelled, config.tts_engine == "speechify");
+
+    let _guard = cap_tts_synth_lock().lock().await;
+    synthesize_tts_samples(config, &text, "originated-alert", event_code).await
 }
 
 /// One synthesis attempt: either audio, or a reason it produced none.

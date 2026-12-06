@@ -312,6 +312,10 @@ fn router(state: SetupState) -> Router {
         .route("/api/config/schema", get(schema_handler))
         .route("/api/same-us", get(same_us_handler))
         .route("/api/setup/autostart", get(autostart_handler))
+        .route(
+            "/api/setup/audio-devices",
+            get(backend::audio_devices_handler),
+        )
         .route("/api/setup/config", put(save_handler))
         .route(
             "/api/setup/notifications",

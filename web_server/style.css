@@ -659,6 +659,87 @@ a {
     word-break: break-word;
 }
 
+/* An alert originated from this dashboard rather than received. */
+.originated-badge {
+    justify-self: start;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    background: var(--error);
+    color: #1b0d0d;
+}
+
+.originate-notice {
+    font-size: 0.95rem;
+}
+
+.originate-form {
+    display: grid;
+    gap: 0.9rem;
+}
+
+.originate-field {
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.9rem;
+}
+
+.originate-field textarea {
+    resize: vertical;
+}
+
+.originate-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.originate-actions .custom-button {
+    top: 0;
+    right: auto;
+    margin-top: 0;
+}
+
+.originate-actions .custom-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.originate-confirm {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+    margin: 0.9rem 0;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.originate-status {
+    margin-top: 0.9rem;
+    padding: 0.7rem 0.9rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}
+
+.originate-status-ok {
+    border-color: rgba(61, 208, 104, 0.5);
+    background: rgba(61, 208, 104, 0.12);
+}
+
+.originate-status-error {
+    border-color: rgba(255, 107, 107, 0.5);
+    background: rgba(255, 107, 107, 0.12);
+}
+
+.originate-status-info {
+    border-color: rgba(255, 179, 71, 0.5);
+    background: rgba(255, 179, 71, 0.12);
+}
+
 .logs-container {
     display: grid;
     gap: 0.6rem;

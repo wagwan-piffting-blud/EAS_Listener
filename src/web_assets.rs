@@ -187,6 +187,18 @@ mod tests {
     }
 
     #[test]
+    fn the_character_generator_fonts_are_served_as_fonts() {
+        for (name, expected) in [
+            ("assets/fonts/luximb.ttf", "font/ttf"),
+            ("assets/fonts/eas-1cg-neue.otf", "font/otf"),
+        ] {
+            let (content_type, bytes) = embedded(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(content_type, expected, "{name}");
+            assert!(!bytes.is_empty(), "{name} is empty");
+        }
+    }
+
+    #[test]
     fn the_local_configuration_is_never_baked_in() {
         // web_config.json is written at runtime from the user's own config.json.
         assert!(embedded("web_config.json").is_none());

@@ -48,6 +48,10 @@ pub struct ActiveAlert {
     pub recording_file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_stream_url: Option<String>,
+    /// Originated from this dashboard rather than received, so everything that shows or sends it
+    /// says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub originated: bool,
 }
 
 impl ActiveAlert {
@@ -63,11 +67,17 @@ impl ActiveAlert {
             recording_state: AlertRecordingState::Pending,
             recording_file_name: None,
             source_stream_url: None,
+            originated: false,
         }
     }
 
     pub fn with_source_stream_url(mut self, source_stream_url: impl Into<String>) -> Self {
         self.source_stream_url = Some(source_stream_url.into());
+        self
+    }
+
+    pub fn with_originated(mut self, originated: bool) -> Self {
+        self.originated = originated;
         self
     }
 

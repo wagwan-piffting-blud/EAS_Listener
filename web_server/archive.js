@@ -75,7 +75,9 @@ async function renderAlerts() {
         const capAlert = isCapAlert(alert);
         const capDescription = capAlert ? String(alert?.data?.description || "").trim() : "";
         const capInstructions = capAlert ? String(alert?.data?.instructions || "").trim() : "";
+        const originated = String(alert?.data?.source_type || "").toLowerCase() === "originated";
         card.innerHTML = `
+            ${originated ? '<div class="originated-badge">Originated by EAS Listener &mdash; not an official alert</div>' : ""}
             <div class="event-code">${alert.data.event_code}</div>
             <div class="headline">${eventText}</div>
             <div class="meta">

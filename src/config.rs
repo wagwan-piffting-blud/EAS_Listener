@@ -118,6 +118,8 @@ config_knobs! {
         should_relay: bool = bool("SHOULD_RELAY"), false;
         should_relay_icecast: bool = bool("SHOULD_RELAY_ICECAST"), false;
         should_relay_dasdec: bool = bool("SHOULD_RELAY_DASDEC"), false;
+        /// Off, an alert originated from the dashboard never reaches the relay destinations.
+        origination_allow_relay: bool = bool("ORIGINATION_ALLOW_RELAY"), false;
         icecast_relay: String = string("ICECAST_RELAY"), String::new();
         icecast_alert_stream_enabled: bool = bool("ICECAST_ALERT_STREAM_ENABLED"), false;
         /// The listener serves the alert stream on this port itself; no Icecast server is involved.
@@ -746,6 +748,15 @@ impl Config {
                     "ICECAST_STREAM_URL_ARRAY must contain at least one stream URL"
                 ));
             }
+            // Only the form of a device entry is checked: whether the device exists, or belongs
+            // to this OS, is a runtime error like any stream that cannot be reached.
+            for stream in streams
+                .iter()
+                .filter(|stream| crate::audio_input::is_input_entry(stream))
+            {
+                crate::audio_input::parse(stream)
+                    .map_err(|err| anyhow!("ICECAST_STREAM_URL_ARRAY: {err}"))?;
+            }
             self.icecast_stream_urls = streams;
         }
 
@@ -947,6 +958,27 @@ mod tests {
         let cfg = load(both, &[("ICECAST_STREAM_NWR", r#"["one"]"#)]).expect("config");
         assert!(cfg.stream_is_nwr("one"));
         assert!(!cfg.stream_is_nwr("two"));
+    }
+
+    #[test]
+    fn a_device_entry_must_name_a_backend_and_a_device() {
+        let cfg = load(
+            json!({ "ICECAST_STREAM_URL_ARRAY": [
+                "https://example.local/stream.mp3",
+                "input://pulse/alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+                "input://wasapi-loopback/Speakers (Realtek(R) Audio)"
+            ] }),
+            &[],
+        )
+        .expect("well-formed device entries load, whichever OS they belong to");
+        assert_eq!(cfg.icecast_stream_urls.len(), 3);
+
+        for bad in ["input://alsa/hw:0", "input://pulse/"] {
+            let err = load(json!({ "ICECAST_STREAM_URL_ARRAY": [bad] }), &[])
+                .expect_err(bad)
+                .to_string();
+            assert!(err.starts_with("ICECAST_STREAM_URL_ARRAY: "), "{err}");
+        }
     }
 
     #[test]

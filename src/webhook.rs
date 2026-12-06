@@ -111,6 +111,24 @@ pub fn determine_originator_name(originator_code: &str) -> String {
         .unwrap_or_else(|| originator_code.to_string())
 }
 
+/// An originated alert's notification title leads with the disclaimer; its body already carries
+/// it, in the E2T text.
+fn originated_title(title: String, originated: bool) -> String {
+    if originated {
+        crate::origination::mark(&title)
+    } else {
+        title
+    }
+}
+
+fn mark_embed_title(embed: &mut serde_json::Value) {
+    let Some(title) = embed.get("title").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let marked = truncate_discord_text(&crate::origination::mark(title), 256);
+    embed["title"] = json!(marked);
+}
+
 pub fn a_or_an(word: &str) -> &str {
     let first_char = word.chars().next().unwrap_or(' ').to_ascii_lowercase();
     match first_char {
@@ -280,10 +298,13 @@ pub async fn send_alert_webhook(
     };
     let originator_code = &data.originator;
     let originator = determine_originator_name(originator_code);
-    let apprise_title = format!(
-        "{} {} has just been issued/received",
-        a_or_an(&event_title),
-        event_title.as_str()
+    let apprise_title = originated_title(
+        format!(
+            "{} {} has just been issued/received",
+            a_or_an(&event_title),
+            event_title.as_str()
+        ),
+        alert.originated,
     );
     let received_timestamp = Local::now().to_rfc3339();
     let attachment_path = if let Some(path) = recording_path {
@@ -301,7 +322,7 @@ pub async fn send_alert_webhook(
     } else {
         None
     };
-    let discord_embed_body = build_discord_embed_body(
+    let mut discord_embed_body = build_discord_embed_body(
         url,
         &event_title,
         event_code,
@@ -312,6 +333,9 @@ pub async fn send_alert_webhook(
         description,
         instructions,
     );
+    if alert.originated {
+        mark_embed_title(&mut discord_embed_body);
+    }
     let markdown_body = build_markdown_body(
         &event_title,
         &originator,
@@ -1346,5 +1370,33 @@ mod tests {
             }
             assert!(validate_discord_payload(&json!({ "embeds": [embed] })).is_empty());
         }
+    }
+
+    #[test]
+    fn originated_alerts_lead_every_title_with_the_disclaimer() {
+        let marker = crate::origination::MARKER;
+        let title = "A Required Weekly Test has just been issued/received".to_string();
+        assert_eq!(originated_title(title.clone(), false), title);
+        assert_eq!(
+            originated_title(title.clone(), true),
+            format!("{marker} {title}")
+        );
+
+        let mut embed = build_discord_embed_body(
+            crate::origination::STREAM_ID,
+            "Required Weekly Test",
+            "RWT",
+            "An EAS Participant",
+            "2026-12-04 09:07:00 PM",
+            &crate::origination::mark("An EAS Participant has issued a Required Weekly Test."),
+            Some("ZCZC-EAS-RWT-031055+0015-3382107-EASLSTNR-"),
+            None,
+            None,
+        );
+        mark_embed_title(&mut embed);
+        let embed_title = embed["title"].as_str().expect("a title");
+        assert!(embed_title.starts_with(marker), "{embed_title}");
+        assert!(embed.to_string().contains(marker));
+        assert!(validate_discord_payload(&json!({ "embeds": [embed] })).is_empty());
     }
 }

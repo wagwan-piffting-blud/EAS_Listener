@@ -165,33 +165,33 @@
             "project_url": "https://github.com/wagwan-piffting-blud/cep6-rs",
             "source_url": "https://github.com/wagwan-piffting-blud/cep6-rs",
             "github": "wagwan-piffting-blud/cep6-rs",
-            "release_tag": "v2026.11.29",
+            "release_tag": "v2026.12.05.1",
             "install": "binary",
             "feature": "TTS_ENGINE \"cepstral\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "cep6-windows-amd64.exe",
-                    "sha256": "f604cb3b2ecc2d8b9cee342d802a43bbf34fa464efcd65aad7ece7292294e7c7"
+                    "sha256": "c2cedeb7c41d36b245f57f651fa6bae9c5f95dfb95e85422d7a99160510b0cff"
                 },
                 "linux-x86_64": {
                     "asset": "cep6-linux-amd64",
-                    "sha256": "f7d605db330b0e447e187f740578ed17b8a83151d9e8a33a46aad7e10dba3fb9"
+                    "sha256": "2aec529b66cb08ca43929e45adb4e6a27902263721a9b6e913ef1900bfe191cd"
                 },
                 "linux-aarch64": {
                     "asset": "cep6-linux-arm64",
-                    "sha256": "8b048c8f5c8a6709baae195acfef227fc4df005cf5b42fd8f3a4fe4b685f2277"
+                    "sha256": "2e5cec0d2d925958e44e8f9020cc2bf2f503a390ebd024d34fe0c2cfe263f06e"
                 },
                 "linux-armv7": {
                     "asset": "cep6-linux-armv7",
-                    "sha256": "2bb34b71ebca38e918b2bc645af882fbad7a04c759747e028f0bd9093dfeb1be"
+                    "sha256": "b96edd6d5ccd2afa4d073dc4321962049949df042ca4b0ac8ef67232746642fd"
                 },
                 "macos-aarch64": {
                     "asset": "cep6-macos-universal",
-                    "sha256": "bf93e5cac07d5c4385d1ac89f6ac604f997d768c1e89533c44e130beddfab085"
+                    "sha256": "e489bc5e9d67df87b06518af4d0a135d5603d9006b6a19307c5ab405382c9227"
                 },
                 "macos-x86_64": {
                     "asset": "cep6-macos-universal",
-                    "sha256": "bf93e5cac07d5c4385d1ac89f6ac604f997d768c1e89533c44e130beddfab085"
+                    "sha256": "e489bc5e9d67df87b06518af4d0a135d5603d9006b6a19307c5ab405382c9227"
                 }
             }
         },
@@ -203,13 +203,13 @@
             "project_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "source_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "github": "wagwan-piffting-blud/ENDEC_Dave",
-            "release_tag": "v2026.11.29",
+            "release_tag": "v2026.12.05",
             "install": "binary",
             "feature": "TTS_ENGINE \"loquendo\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "loqdave-windows-amd64.exe",
-                    "sha256": "a6998324a49154c1eaf50b6d757a5bab2c5ad3a79dd49e8c8f0e54bd776bf5c7"
+                    "sha256": "e721fa24f731f454815e96574915f8c2dcc3205af167544ab754a7d1b5a2752c"
                 },
                 "linux-x86_64": {
                     "asset": "loqdave-linux-amd64",
@@ -225,11 +225,11 @@
                 },
                 "macos-aarch64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
+                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
                 },
                 "macos-x86_64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "1fa5ea68e799d94ec7cc88a4b574babe4814116f7ff633e0683fa7a16c45b400"
+                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
                 }
             }
         },
@@ -241,7 +241,7 @@
             "project_url": "https://github.com/wagwan-piffting-blud/Speechify",
             "source_url": "https://github.com/wagwan-piffting-blud/Speechify",
             "github": "wagwan-piffting-blud/Speechify",
-            "release_tag": "2026.10.26",
+            "release_tag": "2026.12.05",
             "install": "archive",
             "feature": "TTS_ENGINE \"speechify\".",
             "data": [
@@ -250,7 +250,7 @@
             "platforms": {
                 "windows-x86_64": {
                     "asset": "spfy_synth-windows-x86-{tag}.exe",
-                    "sha256": "f4229d1c4bc1c0158ecff3a526169ac4f55ae4192b339fd874290ef9cd31d383",
+                    "sha256": "e5353353c8a0c8d7801e46b46f124642e15eb63822d624005242d44635e916ce",
                     "files": [
                         {
                             "url": "https://raw.githubusercontent.com/{github}/{tag}/en-US/tom/tom.vin",
@@ -281,27 +281,27 @@
                 },
                 "linux-x86_64": {
                     "asset": "spfy-linux-x86_64-{tag}.tar.gz",
-                    "sha256": "757197256253750b6e661d5ec0c4f54b5ce6e8668b362a3a85867b0e412b6bdf",
+                    "sha256": "75db5efec5c34e221459c180c690dabd1e722a7e42ac9921c621a43599043e28",
                     "archive": "tar.gz"
                 },
                 "linux-aarch64": {
                     "asset": "spfy-linux-arm64-{tag}.tar.gz",
-                    "sha256": "741cce867f1a7c27a2da3f078fae21048a2a5676afc9cef3d754a5d5fceefa22",
+                    "sha256": "422a7ca842314541b9eedf410d1b37a1a9dd767cdf4ec1a30a0ceba494480f49",
                     "archive": "tar.gz"
                 },
                 "linux-armv7": {
                     "asset": "spfy-linux-armv7-{tag}.tar.gz",
-                    "sha256": "bded70b5697b5f8e6670eb1a1d09e2868743b3734c37d60b65e9c2f1b13ed336",
+                    "sha256": "5ccc0a3d4a3521798438e202d4b908ceed4efeed9531fcb35bce4b566b958d24",
                     "archive": "tar.gz"
                 },
                 "macos-aarch64": {
                     "asset": "spfy-macos-arm64-{tag}.tar.gz",
-                    "sha256": "f030206bdbdcdd9bd112beaa20365536cf5c9eca39970d37e25c8f8131bd948e",
+                    "sha256": "c49795d1f48f5d5cbbc15b2f60cdf049f580addd4251e88a52394a51b9f44382",
                     "archive": "tar.gz"
                 },
                 "macos-x86_64": {
                     "asset": "spfy-macos-x86_64-{tag}.tar.gz",
-                    "sha256": "da20cd5b20b19442f6f0ffc3b8d7110fae22a287ccc6bb296b55324c4432d0ea",
+                    "sha256": "56b15accc3de391ff0c752cfd84771f79cd5bf260b2f7098b27fb9cb9ca43962",
                     "archive": "tar.gz"
                 }
             }

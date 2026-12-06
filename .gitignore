@@ -22,3 +22,5 @@ web_server/image_info.json
 *config.json.bak
 setup-token.txt
 service-error.log
+*.bak
+.incoming

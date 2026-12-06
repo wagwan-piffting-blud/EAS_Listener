@@ -126,7 +126,7 @@ document.getElementById("reloadButton").addEventListener("click", async (event) 
 });
 
 document.getElementById("testAlertButton").addEventListener("click", async (event) => {
-    if (!confirm("Send a synthetic Required Weekly Test (RWT) through the FULL alert pipeline? This decodes, logs, records, sends notifications (Apprise/Discord), and runs any configured relays exactly as a real alert would. Its recording is narrated by the configured TTS engine, so this also checks that engine works. It will appear on the dashboard and in the archive.")) return;
+    if (!confirm("Send a synthetic Practice/Demo Warning (DMO) for your watched locations through the FULL alert pipeline? This decodes, logs, records, sends notifications (Apprise/Discord), and runs any configured relays exactly as a real alert would. Its recording is narrated by the configured TTS engine, so this also checks that engine works. It will appear on the dashboard and in the archive.")) return;
     const result = await postAction("/api/test-alert", event.currentTarget, "Sending...");
     if (result) alert("Test alert injected. Watch the dashboard, your notifications and the archive to confirm each stage.\n\nThe log reports \"Test alert TTS OK\" or \"Test alert TTS FAILED\" once the engine has run; play the recording to hear the voice.");
 });

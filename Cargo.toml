@@ -1,6 +1,6 @@
 [package]
 name = "eas_listener"
-version = "0.45.0"
+version = "0.46.0"
 edition = "2021"
 
 [features]
@@ -54,6 +54,9 @@ serde_norway = "0.9.42"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = { version = "0.8", optional = true }
+# WASAPI capture for input:// devices, loopback included. Linux and macOS capture through
+# external tools, so no other build gains a native audio dependency.
+cpal = "0.18"
 
 # The effective UID and account names, for installing a systemd unit or a launchd job.
 [target.'cfg(unix)'.dependencies]

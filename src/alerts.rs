@@ -348,10 +348,14 @@ pub async fn run_alert_manager(
 
         // Test alerts bypass the duplicate check entirely, in both directions. Their header is only
         // unique to the minute, and re-testing straight after a configuration change is what they
-        // are for; and recording one in the cache would let it suppress a real national RWT that
-        // happened to go out in the same minute.
+        // are for; and recording one in the cache would let it suppress a real DMO for the same
+        // locations that happened to go out in the same minute.
+        // An originated alert is the same kind of thing: sent on purpose from the dashboard, under
+        // a stream label rather than from a monitored stream.
         let is_test_alert = stream_id == crate::TEST_ALERT_STREAM_ID;
-        if !is_test_alert
+        let is_originated = crate::origination::is_originated_stream(&stream_id);
+        let is_synthetic = is_test_alert || is_originated;
+        if !is_synthetic
             && !should_process_alert(
                 &mut dedup_cache,
                 &raw_header,
@@ -366,7 +370,7 @@ pub async fn run_alert_manager(
             continue;
         }
 
-        if let Some(dedup_key) = dedup_key_from_raw_header(&raw_header) {
+        if let Some(dedup_key) = dedup_key_from_raw_header(&raw_header).filter(|_| !is_originated) {
             if cap_dedup_key_is_active(&state, &dedup_key).await {
                 info!(
                     "Skipping EAS alert because a matching CAP alert is already active (dedupe key={}): {}",
@@ -417,10 +421,13 @@ pub async fn run_alert_manager(
             },
         };
 
-        if is_alert_relevant(&alert_data, &config.watched_fips) {
+        // The operator chose the locations of an originated alert, so the watched set does not
+        // get to drop it.
+        if is_originated || is_alert_relevant(&alert_data, &config.watched_fips) {
             info!("Alert for watched zone(s) received. Relaying...");
             let alert = ActiveAlert::new(alert_data.clone(), raw_header.clone(), purge_time)
-                .with_source_stream_url(stream_id.clone());
+                .with_source_stream_url(stream_id.clone())
+                .with_originated(is_originated);
 
             let active_snapshot = {
                 let mut app_state_guard = state.lock().await;
@@ -437,9 +444,9 @@ pub async fn run_alert_manager(
 
                 app_state_guard.active_alerts.clone()
             };
-            // A test alert's stream ID is a label, not a monitored stream; crediting it would add
-            // a "Manual Test Alert" card to the dashboard's stream list.
-            if is_test_alert {
+            // A synthetic alert's stream ID is a label, not a monitored stream; crediting it would
+            // add a "Manual Test Alert" card to the dashboard's stream list.
+            if is_synthetic {
                 monitoring.broadcast_alerts(active_snapshot, None, None);
             } else {
                 monitoring.broadcast_alerts(
@@ -668,6 +675,14 @@ async fn handle_recording_and_webhook(
         return;
     }
 
+    if !crate::origination::relay_allowed(&config, alert.originated) {
+        info!(
+            "Not relaying originated alert {}: ORIGINATION_ALLOW_RELAY is off.",
+            event_code
+        );
+        return;
+    }
+
     if config.should_relay && (config.should_relay_icecast || config.should_relay_dasdec) {
         if let Some((ref recording_path, ref source_stream)) = recorded_state {
             let filters = {
@@ -759,6 +774,8 @@ async fn get_eas_details_and_log(
     if eas_text == "Invalid EAS header format" {
         anyhow::bail!("Invalid EAS header format: {}", raw_header);
     }
+    let originated = crate::origination::is_originated_stream(stream_id);
+    let eas_text = crate::origination::eas_text_for_stream(stream_id, eas_text);
 
     let event_text = crate::webhook::determine_event_title(&parsed_header.event_code);
 
@@ -797,7 +814,7 @@ async fn get_eas_details_and_log(
         raw_header, alert_data.eas_text, timestamp
     );
 
-    if is_alert_relevant(&alert_data, watched_fips) || write_anyways {
+    if originated || is_alert_relevant(&alert_data, watched_fips) || write_anyways {
         info!("Logging alert to file: {}", log_line.trim());
 
         let mut file = OpenOptions::new()
@@ -819,6 +836,11 @@ async fn get_eas_details_and_log(
                 &alert_data.fips,
                 &alert_data.locations,
                 Some(stream_id),
+                if originated {
+                    crate::origination::SOURCE_TYPE
+                } else {
+                    "same"
+                },
                 Some(duration_hhmm.as_str()),
                 &received_at_iso,
                 None,

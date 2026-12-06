@@ -4,7 +4,7 @@ use crate::monitoring::{LogEntry, MonitoringEvent, MonitoringHub, StreamStatusPa
 use crate::state::{ActiveAlert, AppState, CapRuntimeStatus};
 use crate::web_assets;
 use crate::Config;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
 use axum::http::HeaderMap;
@@ -50,6 +50,7 @@ struct ApiState {
     db: DbHandle,
     reload_tx: mpsc::Sender<()>,
     test_alert_tx: mpsc::Sender<()>,
+    origination_tx: mpsc::Sender<crate::origination::Prepared>,
     deeplink_host_cache: Arc<Mutex<Option<String>>>,
     last_seen_host_cache: Arc<Mutex<Option<String>>>,
 }
@@ -457,6 +458,7 @@ pub async fn run_server(
     db: DbHandle,
     reload_tx: mpsc::Sender<()>,
     test_alert_tx: mpsc::Sender<()>,
+    origination_tx: mpsc::Sender<crate::origination::Prepared>,
 ) -> Result<()> {
     // The CORS policy is fixed when the router is built, so it keeps the startup config.
     let cors = cors_layer(&config);
@@ -468,6 +470,7 @@ pub async fn run_server(
         db,
         reload_tx,
         test_alert_tx,
+        origination_tx,
         deeplink_host_cache: Arc::new(Mutex::new(None)),
         last_seen_host_cache: Arc::new(Mutex::new(None)),
     };
@@ -502,6 +505,7 @@ pub async fn run_server(
         .route("/api/status", get(status_handler))
         .route("/api/cap-status", get(cap_status_handler))
         .route("/api/components", get(components_handler))
+        .route("/api/audio-devices", get(audio_devices_handler))
         .route("/api/dashboard-config", get(dashboard_config_handler))
         .route("/api/alerts", get(alerts_handler))
         .route("/api/vacuum", post(vacuum_handler))
@@ -512,6 +516,8 @@ pub async fn run_server(
         .route("/api/config/schema", get(config_schema_handler))
         .route("/api/reload", post(reload_handler))
         .route("/api/test-alert", post(test_alert_handler))
+        .route("/api/originate", post(originate_handler))
+        .route("/api/originate/options", get(originate_options_handler))
         .route(
             "/api/alerts/latest-recording-id",
             get(latest_recording_id_handler),
@@ -568,7 +574,12 @@ pub async fn run_server(
         .with_state(state.clone())
         .merge(static_router);
 
-    let listener = bind_with_retry(bind_addr).await?;
+    let listener = bind_with_retry(bind_addr).await.with_context(|| {
+        format!(
+            "Could not listen on {bind_addr} for the dashboard; another program may be using \
+             that port (MONITORING_BIND_PORT)"
+        )
+    })?;
     record_health_address(&listener);
     info!(%bind_addr, "Monitoring API listening");
     axum::serve(listener, router.into_make_service()).await?;
@@ -1172,6 +1183,74 @@ async fn test_alert_handler(State(state): State<ApiState>) -> Response {
     dispatch(&state.test_alert_tx, "test alert").await
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct OriginateQuery {
+    dry_run: Option<bool>,
+}
+
+fn originate_error(status: StatusCode, error: impl Into<String>) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "ok": false, "error": error.into() })),
+    )
+        .into_response()
+}
+
+async fn originate_options_handler(State(state): State<ApiState>) -> Response {
+    Json(crate::origination::options(&state.config())).into_response()
+}
+
+/// Validates an origination and, unless this is a dry run, hands it to the synthetic-alert task.
+/// The preview in the response is built from the same header the alert goes out with.
+async fn originate_handler(
+    State(state): State<ApiState>,
+    Query(params): Query<OriginateQuery>,
+    payload: std::result::Result<
+        Json<crate::origination::OriginationRequest>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let Json(request) = match payload {
+        Ok(body) => body,
+        Err(rejection) => return originate_error(StatusCode::BAD_REQUEST, rejection.body_text()),
+    };
+    let origination = match request.validate() {
+        Ok(origination) => origination,
+        Err(reason) => return originate_error(StatusCode::BAD_REQUEST, reason),
+    };
+
+    let config = state.config();
+    let prepared = origination.prepare(chrono::Utc::now());
+    let preview = crate::origination::preview(&config, &prepared);
+    if params.dry_run.unwrap_or(false) {
+        return Json(serde_json::json!({ "ok": true, "dry_run": true, "preview": preview }))
+            .into_response();
+    }
+
+    match state.origination_tx.try_send(prepared) {
+        Ok(()) => {
+            info!("Dashboard originated {}.", preview.header);
+            (
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({ "ok": true, "dry_run": false, "preview": preview })),
+            )
+                .into_response()
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => originate_error(
+            StatusCode::CONFLICT,
+            "Another originated alert is already waiting to be sent. Try again once it has gone \
+             out.",
+        ),
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            error!("The synthetic alert handler is no longer running.");
+            originate_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The alert handler is not running.",
+            )
+        }
+    }
+}
+
 /// Hands a request to the task that services it. A full channel means one is already queued, which
 /// is success as far as the caller is concerned; a closed channel means that task is gone.
 async fn dispatch(sender: &mpsc::Sender<()>, what: &str) -> Response {
@@ -1296,6 +1375,12 @@ async fn components_handler(
         tools_dir: crate::paths::tools_dir().to_string_lossy().into_owned(),
         components: crate::components::last_probe(),
     })
+}
+
+/// The devices this machine can monitor, each with the `input://` entry that adds it. First-run
+/// setup serves the same thing behind its token.
+pub async fn audio_devices_handler() -> Json<crate::audio_input::Listing> {
+    Json(crate::audio_input::list().await)
 }
 
 async fn ws_handler(

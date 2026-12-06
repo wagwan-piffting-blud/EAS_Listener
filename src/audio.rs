@@ -1,3 +1,4 @@
+use crate::audio_input::{self, PcmFormat};
 use crate::config::Config;
 use crate::monitoring::MonitoringHub;
 use crate::recording::{self, RecordingState};
@@ -63,6 +64,18 @@ struct ChannelReader {
     rx: crossbeam_channel::Receiver<Bytes>,
     buffer: Bytes,
     pos: usize,
+    closed: bool,
+}
+
+impl ChannelReader {
+    fn new(rx: crossbeam_channel::Receiver<Bytes>) -> Self {
+        Self {
+            rx,
+            buffer: Bytes::new(),
+            pos: 0,
+            closed: false,
+        }
+    }
 }
 
 struct StreamWorkerHandle {
@@ -78,7 +91,10 @@ impl Read for ChannelReader {
                     self.buffer = new_buffer;
                     self.pos = 0;
                 }
-                Err(_) => return Ok(0),
+                Err(_) => {
+                    self.closed = true;
+                    return Ok(0);
+                }
             }
         }
         let bytes_to_copy = (self.buffer.len() - self.pos).min(buf.len());
@@ -87,6 +103,229 @@ impl Read for ChannelReader {
         self.pos = end;
         Ok(bytes_to_copy)
     }
+}
+
+struct PcmFeed {
+    reader: ChannelReader,
+    /// Bytes of samples left in the current segment.
+    remaining: u64,
+}
+
+/// One WAV file's worth of a capture: a header, then exactly the samples it announces, read from
+/// the feed every segment shares so nothing is lost between them.
+struct PcmSegment {
+    feed: Arc<parking_lot::Mutex<PcmFeed>>,
+    header: [u8; 44],
+    header_pos: usize,
+}
+
+impl PcmSegment {
+    fn new(feed: Arc<parking_lot::Mutex<PcmFeed>>, format: PcmFormat, data_len: u32) -> Self {
+        feed.lock().remaining = u64::from(data_len);
+        Self {
+            feed,
+            header: audio_input::wav_header(format, data_len),
+            header_pos: 0,
+        }
+    }
+}
+
+impl Read for PcmSegment {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+        if self.header_pos < self.header.len() {
+            let count = (self.header.len() - self.header_pos).min(buf.len());
+            buf[..count].copy_from_slice(&self.header[self.header_pos..self.header_pos + count]);
+            self.header_pos += count;
+            return Ok(count);
+        }
+        let mut feed = self.feed.lock();
+        let wanted = usize::try_from(feed.remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        if wanted == 0 {
+            return Ok(0);
+        }
+        let count = feed.reader.read(&mut buf[..wanted])?;
+        feed.remaining -= count as u64;
+        Ok(count)
+    }
+}
+
+/// Raw PCM is framed as WAV so it reaches `process_stream` exactly as a stream would. One WAV data
+/// chunk tops out at 4 GiB -- about 12 hours of 48 kHz mono -- so a capture is cut into segments of
+/// `segment_len` bytes, each with its own header, decoded back to back off the same channel.
+fn decode_pcm_segments(
+    reader: ChannelReader,
+    format: PcmFormat,
+    segment_len: u32,
+    stop_signal: &AtomicBool,
+    mut decode: impl FnMut(MediaSourceStream) -> Result<()>,
+) -> Result<()> {
+    let feed = Arc::new(parking_lot::Mutex::new(PcmFeed {
+        reader,
+        remaining: 0,
+    }));
+    loop {
+        let segment = PcmSegment::new(Arc::clone(&feed), format, segment_len);
+        decode(MediaSourceStream::new(
+            Box::new(ReadOnlySource::new(segment)),
+            Default::default(),
+        ))?;
+        let feed = feed.lock();
+        // Anything short of a finished segment is the capture ending or the worker stopping.
+        if stop_signal.load(Ordering::Relaxed) || feed.reader.closed || feed.remaining > 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// Where a session's bytes come from.
+enum ChunkSource {
+    Http(reqwest::Response),
+    Device(audio_input::Capture),
+}
+
+impl ChunkSource {
+    /// The next piece of the stream, or why there is none.
+    async fn next_chunk(&mut self) -> std::result::Result<Bytes, String> {
+        match self {
+            ChunkSource::Http(response) => match response.chunk().await {
+                Ok(Some(chunk)) => Ok(chunk),
+                Ok(None) => Err("EOF from server".to_string()),
+                Err(e) => Err(format!("chunk read error: {e}")),
+            },
+            ChunkSource::Device(capture) => capture
+                .next_chunk()
+                .await
+                .map_err(|e| format!("capture error: {e:#}")),
+        }
+    }
+}
+
+struct Session {
+    source: ChunkSource,
+    content_type: Option<String>,
+    /// Set for a device, whose bytes are raw samples in this format.
+    pcm: Option<PcmFormat>,
+}
+
+struct OpenFailure {
+    /// What the dashboard shows as the stream's last error.
+    status: String,
+    log: String,
+}
+
+async fn open_http(
+    client: &reqwest::Client,
+    stream_url: &str,
+) -> std::result::Result<Session, OpenFailure> {
+    let response = client
+        .get(stream_url)
+        .header(
+            reqwest::header::ACCEPT,
+            "audio/*,application/ogg;q=0.9,*/*;q=0.1",
+        )
+        .header(reqwest::header::CONNECTION, "keep-alive")
+        .send()
+        .await
+        .map_err(|e| OpenFailure {
+            status: format!("connect error: {e}"),
+            log: format!("Failed to connect to Icecast stream: {e}"),
+        })?;
+    if !response.status().is_success() {
+        return Err(OpenFailure {
+            status: format!("unexpected status: {}", response.status()),
+            log: format!("Received non-success status code {}", response.status()),
+        });
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    Ok(Session {
+        source: ChunkSource::Http(response),
+        content_type,
+        pcm: None,
+    })
+}
+
+async fn open_device(entry: &str) -> std::result::Result<Session, OpenFailure> {
+    match audio_input::Capture::start(entry).await {
+        Ok(capture) => {
+            let format = capture.format();
+            info!(
+                stream = %entry,
+                "Capturing with {} at {} Hz, {} channel(s)",
+                capture.description(),
+                format.rate,
+                format.channels
+            );
+            Ok(Session {
+                source: ChunkSource::Device(capture),
+                content_type: None,
+                pcm: Some(format),
+            })
+        }
+        Err(e) => {
+            // The log line adds its own full stop.
+            let reason = format!("{e:#}");
+            let reason = reason.trim_end_matches('.');
+            Err(OpenFailure {
+                status: format!("device error: {reason}"),
+                log: format!("Could not open local audio device: {reason}"),
+            })
+        }
+    }
+}
+
+/// Moves a session's bytes to the decoder, ending the session when the source does.
+fn spawn_pump(
+    mut source: ChunkSource,
+    byte_tx: crossbeam_channel::Sender<Bytes>,
+    stream: String,
+    monitoring: MonitoringHub,
+    stop_signal: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_warn = std::time::Instant::now();
+
+        loop {
+            if stop_signal.load(Ordering::Relaxed) {
+                break;
+            }
+
+            match tokio::time::timeout(stream_inactivity_timeout(), source.next_chunk()).await {
+                // Every chunk of a device is whole frames, so dropping one keeps the rest aligned.
+                Ok(Ok(chunk)) => match byte_tx.try_send(chunk) {
+                    Ok(_) => {
+                        monitoring.note_activity(&stream);
+                    }
+                    Err(crossbeam_channel::TrySendError::Full(_)) => {
+                        if last_warn.elapsed() > std::time::Duration::from_secs(30) {
+                            warn!(stream = %stream, "Decoder backpressure: dropping audio chunks to keep socket draining");
+                            last_warn = std::time::Instant::now();
+                        }
+                    }
+                    Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                        break;
+                    }
+                },
+                Ok(Err(reason)) => {
+                    if matches!(source, ChunkSource::Device(_)) {
+                        warn!(stream = %stream, "Local audio capture ended: {reason}");
+                    }
+                    monitoring.note_error(&stream, reason);
+                    break;
+                }
+                Err(_) => {
+                    warn!(stream = %stream, "Audio stream stalled; reconnecting");
+                    monitoring.note_error(&stream, "stream stalled".to_string());
+                    break;
+                }
+            }
+        }
+    })
 }
 
 pub async fn run_audio_processor(
@@ -299,7 +538,6 @@ async fn run_stream_task(
     stop_signal: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut last_log_time = Instant::now() - Duration::from_secs(61);
-    let mut last_log_time2 = Instant::now() - Duration::from_secs(61);
     let mut last_connect_error_log = Instant::now() - Duration::from_secs(61);
     let mut connect_retry_attempt: u32 = 0;
     let mut suppressed_connect_errors: u32 = 0;
@@ -308,6 +546,7 @@ async fn run_stream_task(
     // A 200 alone proves nothing: servers that answer but never yield decodable audio would
     // otherwise reconnect (and log) every second forever.
     const HEALTHY_SESSION: Duration = Duration::from_secs(30);
+    let device = audio_input::is_input_entry(&stream_url);
 
     loop {
         if stop_signal.load(Ordering::Relaxed) {
@@ -316,202 +555,141 @@ async fn run_stream_task(
 
         monitoring.note_connecting(&stream_url);
         if last_log_time.elapsed() > Duration::from_secs(60) {
-            info!(stream = %stream_url, "Connecting to Icecast stream");
+            if device {
+                info!(stream = %stream_url, "Opening local audio device");
+            } else {
+                info!(stream = %stream_url, "Connecting to Icecast stream");
+            }
             last_log_time = Instant::now();
         }
 
-        match client
-            .get(&stream_url)
-            .header(
-                reqwest::header::ACCEPT,
-                "audio/*,application/ogg;q=0.9,*/*;q=0.1",
-            )
-            .header(reqwest::header::CONNECTION, "keep-alive")
-            .send()
-            .await
-        {
-            Ok(response) => {
-                if stop_signal.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                if !response.status().is_success() {
-                    connect_retry_attempt = connect_retry_attempt.saturating_add(1);
-                    let retry_delay_secs = (1u64 << connect_retry_attempt.min(6)).min(60);
-                    let retry_delay = Duration::from_secs(retry_delay_secs);
-                    monitoring.note_error(
-                        &stream_url,
-                        format!("unexpected status: {}", response.status()),
-                    );
-                    if last_log_time2.elapsed() > Duration::from_secs(60) {
-                        error!(
-                            stream = %stream_url,
-                            status = %response.status(),
-                            retry_in_secs = retry_delay_secs,
-                            attempt = connect_retry_attempt,
-                            "Received non-success status code; retrying with exponential backoff"
-                        );
-                        last_log_time2 = Instant::now();
-                    }
-                    tokio::time::sleep(retry_delay).await;
-                    continue;
-                }
-
-                let session_started = Instant::now();
-                monitoring.note_connected(&stream_url);
-                let content_type = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(String::from);
-
-                let (byte_tx, byte_rx) = crossbeam_channel::bounded::<Bytes>(256);
-
-                let stream_for_reader = stream_url.clone();
-                let monitoring_reader = monitoring.clone();
-                let stop_signal_for_reader = Arc::clone(&stop_signal);
-                tokio::spawn(async move {
-                    let mut response = response;
-
-                    let mut last_warn = std::time::Instant::now();
-
-                    loop {
-                        if stop_signal_for_reader.load(Ordering::Relaxed) {
-                            break;
-                        }
-
-                        match tokio::time::timeout(stream_inactivity_timeout(), response.chunk())
-                            .await
-                        {
-                            Ok(Ok(Some(chunk))) => match byte_tx.try_send(chunk) {
-                                Ok(_) => {
-                                    monitoring_reader.note_activity(&stream_for_reader);
-                                }
-                                Err(crossbeam_channel::TrySendError::Full(_)) => {
-                                    if last_warn.elapsed() > std::time::Duration::from_secs(30) {
-                                        tracing::warn!(stream=%stream_for_reader, "Decoder backpressure: dropping audio chunks to keep socket draining");
-                                        last_warn = std::time::Instant::now();
-                                    }
-                                }
-                                Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-                                    break;
-                                }
-                            },
-                            Ok(Ok(None)) => {
-                                monitoring_reader
-                                    .note_error(&stream_for_reader, "EOF from server".to_string());
-                                break;
-                            }
-                            Ok(Err(e)) => {
-                                monitoring_reader.note_error(
-                                    &stream_for_reader,
-                                    format!("chunk read error: {e}"),
-                                );
-                                break;
-                            }
-                            Err(_) => {
-                                tracing::warn!(stream=%stream_for_reader, "Audio stream stalled; reconnecting");
-                                monitoring_reader
-                                    .note_error(&stream_for_reader, "stream stalled".to_string());
-                                break;
-                            }
-                        }
-                    }
-                });
-
-                let tx_clone = tx.clone();
-                let recording_state_clone = recording_state.clone();
-                let nnnn_tx_clone = nnnn_tx.clone();
-                let config_for_decode = config.clone();
-                let stream_for_decode = stream_url.clone();
-                let stop_signal_for_decode = Arc::clone(&stop_signal);
-                let app_state_for_decode = app_state.clone();
-                let monitoring_for_decode = monitoring.clone();
-                let decoding_task = tokio::task::spawn_blocking(move || {
-                    let reader = ChannelReader {
-                        rx: byte_rx,
-                        buffer: Bytes::new(),
-                        pos: 0,
-                    };
-                    let source = ReadOnlySource::new(reader);
-                    let mss = MediaSourceStream::new(Box::new(source), Default::default());
-                    process_stream(
-                        mss,
-                        content_type,
-                        &config_for_decode,
-                        &tx_clone,
-                        &recording_state_clone,
-                        &nnnn_tx_clone,
-                        &stream_for_decode,
-                        &stop_signal_for_decode,
-                        &app_state_for_decode,
-                        &monitoring_for_decode,
-                    )
-                });
-                let decode_result = decoding_task.await?;
-                if stop_signal.load(Ordering::Relaxed) {
-                    break;
-                }
-                let healthy = session_started.elapsed() >= HEALTHY_SESSION;
-                if healthy {
-                    connect_retry_attempt = 0;
-                    suppressed_connect_errors = 0;
-                    last_connect_error_log = Instant::now() - Duration::from_secs(61);
-                } else {
-                    connect_retry_attempt = connect_retry_attempt.saturating_add(1);
-                }
-                let retry_delay_secs = if healthy {
-                    1
-                } else {
-                    (1u64 << connect_retry_attempt.min(6)).min(60)
-                };
-                if let Err(e) = decode_result {
-                    monitoring.note_error(&stream_url, format!("decode error: {e}"));
-                    if last_decode_error_log.elapsed() > Duration::from_secs(60) {
-                        error!(
-                            stream = %stream_url,
-                            retry_in_secs = retry_delay_secs,
-                            attempt = connect_retry_attempt,
-                            suppressed_errors = suppressed_decode_errors,
-                            "Error processing audio stream: {}. Reconnecting...",
-                            e
-                        );
-                        last_decode_error_log = Instant::now();
-                        suppressed_decode_errors = 0;
-                    } else {
-                        suppressed_decode_errors = suppressed_decode_errors.saturating_add(1);
-                    }
-                }
-                monitoring.note_disconnected(&stream_url);
-                tokio::time::sleep(Duration::from_secs(retry_delay_secs)).await;
-                continue;
-            }
-            Err(e) => {
-                if stop_signal.load(Ordering::Relaxed) {
-                    break;
-                }
+        let opened = if device {
+            open_device(&stream_url).await
+        } else {
+            open_http(&client, &stream_url).await
+        };
+        if stop_signal.load(Ordering::Relaxed) {
+            break;
+        }
+        let session = match opened {
+            Ok(session) => session,
+            Err(failure) => {
                 connect_retry_attempt = connect_retry_attempt.saturating_add(1);
                 let retry_delay_secs = (1u64 << connect_retry_attempt.min(6)).min(60);
-                let retry_delay = Duration::from_secs(retry_delay_secs);
                 if last_connect_error_log.elapsed() > Duration::from_secs(60) {
                     error!(
                         stream = %stream_url,
                         retry_in_secs = retry_delay_secs,
                         attempt = connect_retry_attempt,
                         suppressed_errors = suppressed_connect_errors,
-                        "Failed to connect to Icecast stream: {}. Retrying with exponential backoff.",
-                        e
+                        "{}. Retrying with exponential backoff.",
+                        failure.log
                     );
                     last_connect_error_log = Instant::now();
                     suppressed_connect_errors = 0;
                 } else {
                     suppressed_connect_errors = suppressed_connect_errors.saturating_add(1);
                 }
-                monitoring.note_error(&stream_url, format!("connect error: {e}"));
-                tokio::time::sleep(retry_delay).await;
+                monitoring.note_error(&stream_url, failure.status);
+                tokio::time::sleep(Duration::from_secs(retry_delay_secs)).await;
                 continue;
             }
+        };
+
+        let session_started = Instant::now();
+        monitoring.note_connected(&stream_url);
+        let Session {
+            source,
+            content_type,
+            pcm,
+        } = session;
+
+        let (byte_tx, byte_rx) = crossbeam_channel::bounded::<Bytes>(256);
+        let pump = spawn_pump(
+            source,
+            byte_tx,
+            stream_url.clone(),
+            monitoring.clone(),
+            Arc::clone(&stop_signal),
+        );
+
+        let tx_clone = tx.clone();
+        let recording_state_clone = recording_state.clone();
+        let nnnn_tx_clone = nnnn_tx.clone();
+        let config_for_decode = config.clone();
+        let stream_for_decode = stream_url.clone();
+        let stop_signal_for_decode = Arc::clone(&stop_signal);
+        let app_state_for_decode = app_state.clone();
+        let monitoring_for_decode = monitoring.clone();
+        let decoding_task = tokio::task::spawn_blocking(move || {
+            let reader = ChannelReader::new(byte_rx);
+            let decode = |mss: MediaSourceStream| {
+                process_stream(
+                    mss,
+                    content_type.clone(),
+                    &config_for_decode,
+                    &tx_clone,
+                    &recording_state_clone,
+                    &nnnn_tx_clone,
+                    &stream_for_decode,
+                    &stop_signal_for_decode,
+                    &app_state_for_decode,
+                    &monitoring_for_decode,
+                )
+            };
+            match pcm {
+                Some(format) => decode_pcm_segments(
+                    reader,
+                    format,
+                    format.max_wav_data_len(),
+                    &stop_signal_for_decode,
+                    decode,
+                ),
+                None => decode(MediaSourceStream::new(
+                    Box::new(ReadOnlySource::new(reader)),
+                    Default::default(),
+                )),
+            }
+        });
+        let decode_result = decoding_task.await;
+        // Ends a capture now rather than at its next chunk, and closes a socket left open.
+        pump.abort();
+        let decode_result = decode_result?;
+        if stop_signal.load(Ordering::Relaxed) {
+            break;
         }
+        let healthy = session_started.elapsed() >= HEALTHY_SESSION;
+        if healthy {
+            connect_retry_attempt = 0;
+            suppressed_connect_errors = 0;
+            last_connect_error_log = Instant::now() - Duration::from_secs(61);
+        } else {
+            connect_retry_attempt = connect_retry_attempt.saturating_add(1);
+        }
+        let retry_delay_secs = if healthy {
+            1
+        } else {
+            (1u64 << connect_retry_attempt.min(6)).min(60)
+        };
+        if let Err(e) = decode_result {
+            monitoring.note_error(&stream_url, format!("decode error: {e}"));
+            if last_decode_error_log.elapsed() > Duration::from_secs(60) {
+                error!(
+                    stream = %stream_url,
+                    retry_in_secs = retry_delay_secs,
+                    attempt = connect_retry_attempt,
+                    suppressed_errors = suppressed_decode_errors,
+                    "Error processing audio stream: {}. Reconnecting...",
+                    e
+                );
+                last_decode_error_log = Instant::now();
+                suppressed_decode_errors = 0;
+            } else {
+                suppressed_decode_errors = suppressed_decode_errors.saturating_add(1);
+            }
+        }
+        monitoring.note_disconnected(&stream_url);
+        tokio::time::sleep(Duration::from_secs(retry_delay_secs)).await;
     }
 
     Ok(())
@@ -1047,4 +1225,172 @@ fn process_stream(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
+    }
+
+    fn decode_all(mss: MediaSourceStream) -> Vec<i16> {
+        let probed = symphonia::default::get_probe()
+            .format(
+                &Hint::new(),
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .expect("a segment probes as WAV");
+        let mut format = probed.format;
+        let track = format.default_track().expect("track");
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .expect("decoder");
+        let mut samples = Vec::new();
+        while let Ok(packet) = format.next_packet() {
+            let decoded = decoder.decode(&packet).expect("decode");
+            let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec());
+            buffer.copy_interleaved_ref(decoded);
+            samples.extend_from_slice(buffer.samples());
+        }
+        samples
+    }
+
+    #[test]
+    fn pcm_segments_hand_on_every_sample_across_their_boundaries() {
+        let format = PcmFormat {
+            rate: 48_000,
+            channels: 2,
+        };
+        let frames_per_segment = 7_000usize;
+        let samples: Vec<i16> = (0..frames_per_segment * 4 * 2)
+            .map(|i| (i % 65_536) as u16 as i16)
+            .collect();
+        let (byte_tx, byte_rx) = crossbeam_channel::unbounded();
+        // Chunk edges that fall mid-sample and mid-frame.
+        for chunk in pcm_bytes(&samples).chunks(1_237) {
+            byte_tx.send(Bytes::copy_from_slice(chunk)).expect("send");
+        }
+        drop(byte_tx);
+
+        let stop = AtomicBool::new(false);
+        let mut decoded = Vec::new();
+        let mut segments = 0;
+        decode_pcm_segments(
+            ChannelReader::new(byte_rx),
+            format,
+            (frames_per_segment * format.frame_bytes()) as u32,
+            &stop,
+            |mss| {
+                segments += 1;
+                decoded.extend(decode_all(mss));
+                Ok(())
+            },
+        )
+        .expect("segments decode");
+
+        assert_eq!(decoded.len(), samples.len());
+        assert!(decoded == samples, "a sample was lost or moved");
+        // Four full segments, then one that finds the capture over.
+        assert_eq!(segments, 5);
+    }
+
+    #[test]
+    fn a_stopped_worker_starts_no_further_segment() {
+        let format = PcmFormat {
+            rate: 48_000,
+            channels: 1,
+        };
+        let (byte_tx, byte_rx) = crossbeam_channel::unbounded();
+        byte_tx
+            .send(Bytes::from(pcm_bytes(&[1i16; 400])))
+            .expect("send");
+        let stop = AtomicBool::new(true);
+        let mut segments = 0;
+        decode_pcm_segments(ChannelReader::new(byte_rx), format, 200, &stop, |mss| {
+            segments += 1;
+            decode_all(mss);
+            Ok(())
+        })
+        .expect("segments decode");
+        assert_eq!(segments, 1);
+    }
+
+    /// What a device capture feeds `process_stream`: raw 48 kHz mono PCM framed by
+    /// `decode_pcm_segments`. The SAME header in it has to come out the other end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_same_header_in_captured_pcm_is_decoded() {
+        let header = "ZCZC-WXR-RWT-031055+0015-1231645-KWO35-";
+        let mut samples = crate::header::generate_silence_for_duration(48_000, 0.5);
+        samples.extend(
+            crate::header::generate_same_header_samples(header, 48_000, 0.8).expect("header"),
+        );
+        samples.extend(crate::header::generate_silence_for_duration(48_000, 1.0));
+
+        let (byte_tx, byte_rx) = crossbeam_channel::unbounded();
+        for chunk in pcm_bytes(&samples).chunks(4_096) {
+            byte_tx.send(Bytes::copy_from_slice(chunk)).expect("send");
+        }
+        drop(byte_tx);
+
+        let app_state = {
+            let _guard = crate::filter::GLOBAL_FILTER_TEST_LOCK
+                .lock()
+                .expect("global filter lock");
+            Arc::new(Mutex::new(AppState::new(Vec::new())))
+        };
+        let config = Arc::new(RwLock::new(Config::safe_internal_defaults()));
+        let (alert_tx, mut alert_rx) = tokio::sync::mpsc::channel(4);
+        let recording_state = Arc::new(Mutex::new(HashMap::new()));
+        let (nnnn_tx, _nnnn_rx) = tokio::sync::broadcast::channel(4);
+        let monitoring = MonitoringHub::new(16, Duration::from_secs(120));
+        let stop = Arc::new(AtomicBool::new(false));
+        let label = "input://pulse/test_sink.monitor";
+
+        let format = PcmFormat {
+            rate: 48_000,
+            channels: 1,
+        };
+        tokio::task::spawn_blocking(move || {
+            decode_pcm_segments(
+                ChannelReader::new(byte_rx),
+                format,
+                format.max_wav_data_len(),
+                &stop,
+                |mss| {
+                    process_stream(
+                        mss,
+                        None,
+                        &config,
+                        &alert_tx,
+                        &recording_state,
+                        &nnnn_tx,
+                        label,
+                        &stop,
+                        &app_state,
+                        &monitoring,
+                    )
+                },
+            )
+        })
+        .await
+        .expect("decode task")
+        .expect("decode");
+
+        let (event, _, originator, raw_header, _, stream) =
+            alert_rx.try_recv().expect("the header was decoded");
+        assert_eq!(event, "RWT");
+        assert_eq!(originator, "WXR");
+        assert!(
+            raw_header.starts_with("ZCZC-WXR-RWT-031055+0015-"),
+            "{raw_header}"
+        );
+        assert_eq!(stream, label);
+    }
 }

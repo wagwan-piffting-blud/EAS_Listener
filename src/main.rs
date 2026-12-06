@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use monitoring::{MonitoringHub, MonitoringLayer};
 use recording::RecordingState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ mod alert_stream;
 mod alerts;
 mod archive;
 mod audio;
+mod audio_input;
 mod autostart;
 mod backend;
 mod cap;
@@ -37,6 +38,7 @@ mod launchd;
 mod monitoring;
 mod notifications;
 mod nws_bulletin;
+mod origination;
 mod paths;
 mod recording;
 mod relay;
@@ -58,9 +60,9 @@ use state::AppState;
 const TEST_ALERT_STREAM_ID: &str = "Manual Test Alert";
 /// Loquendo runs at roughly 4x realtime and the halve-and-retry path can add attempts, so this is
 /// generous; it exists to report a hung engine rather than to hurry a slow one.
-const TEST_ALERT_TTS_TIMEOUT: Duration = Duration::from_secs(90);
-/// How long to wait for the alert pipeline to open, or release, the test alert's recording.
-const TEST_ALERT_RECORDING_WAIT: Duration = Duration::from_secs(10);
+const SYNTHETIC_TTS_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long to wait for the alert pipeline to open, or release, a synthetic alert's recording.
+const SYNTHETIC_RECORDING_WAIT: Duration = Duration::from_secs(10);
 const RECORDING_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// 100 ms at the recording's 48 kHz.
 const RECORDING_FEED_CHUNK_SAMPLES: usize = 4_800;
@@ -722,6 +724,8 @@ async fn run_listener() -> Result<()> {
     // Depth 1: a second request while one is queued is the same request, so it coalesces.
     let (reload_request_tx, reload_request_rx) = mpsc::channel::<()>(1);
     let (test_alert_request_tx, test_alert_request_rx) = mpsc::channel::<()>(1);
+    // Also depth 1, but an origination is refused rather than coalesced while one is waiting.
+    let (origination_tx, origination_rx) = mpsc::channel::<origination::Prepared>(1);
 
     let test_alert_tx = tx.clone();
     let test_alert_nnnn_tx = nnnn_tx.clone();
@@ -756,13 +760,14 @@ async fn run_listener() -> Result<()> {
         reload_tx.clone(),
         reload_request_rx,
     ));
-    let test_alert_handler_handle = tokio::spawn(run_test_alert_handler(
+    let synthetic_alert_handler_handle = tokio::spawn(run_synthetic_alert_handler(
         config.clone(),
         test_alert_tx,
         test_alert_nnnn_tx,
         recording_state,
         reload_tx.subscribe(),
         test_alert_request_rx,
+        origination_rx,
     ));
     let signal_watcher_handle = tokio::spawn(run_signal_file_watcher(
         reload_request_tx.clone(),
@@ -777,6 +782,7 @@ async fn run_listener() -> Result<()> {
         db.clone(),
         reload_request_tx,
         test_alert_request_tx,
+        origination_tx,
     ));
     let cap_supervisor_handle = tokio::spawn(cap::run_cap_supervisor(
         config.clone(),
@@ -805,10 +811,14 @@ async fn run_listener() -> Result<()> {
         _ = cap_supervisor_handle => info!("CAP supervisor task exited."),
         _ = capcp_supervisor_handle => info!("CAP-CP supervisor task exited."),
         _ = reload_handler_handle => info!("Reload handler task exited."),
-        _ = test_alert_handler_handle => info!("Test alert handler task exited."),
+        _ = synthetic_alert_handler_handle => info!("Synthetic alert handler task exited."),
         _ = signal_watcher_handle => info!("Signal file watcher task exited."),
         _ = alert_stream_handle => info!("Alert stream task exited."),
-        _ = api_handle => info!("Monitoring API task exited."),
+        result = api_handle => match result {
+            Ok(Ok(())) => info!("Monitoring API task exited."),
+            Ok(Err(err)) => return Err(err.context("The dashboard and API server stopped")),
+            Err(err) => return Err(anyhow::anyhow!("The dashboard and API server panicked: {err}")),
+        },
     };
 
     Ok(())
@@ -859,16 +869,19 @@ async fn run_reload_handler(
     Ok(())
 }
 
-fn build_test_alert_header() -> String {
+const TEST_ALERT_EVENT: &str = "DMO";
+
+fn build_test_alert_header(watched_fips: &HashSet<String>) -> String {
     use chrono::{Datelike, Timelike};
 
     let now = chrono::Utc::now();
     let issuance = format!("{:03}{:02}{:02}", now.ordinal(), now.hour(), now.minute());
+    let locations = origination::default_locations(watched_fips).join("-");
 
-    format!("ZCZC-EAS-RWT-000000+0015-{issuance}-EASLSTNR-")
+    format!("ZCZC-EAS-{TEST_ALERT_EVENT}-{locations}+0015-{issuance}-EASLSTNR-")
 }
 
-/// Injects a synthetic RWT through the full pipeline each time the dashboard asks for one.
+/// Injects a synthetic DMO through the full pipeline each time the dashboard asks for one.
 /// Consumes a signal file, reporting whether it was there to consume.
 ///
 /// Deleting it is what makes the next `touch` a new request, so a delete that fails must report no
@@ -993,53 +1006,114 @@ async fn wait_for_recording_sender(
 async fn feed_recording(audio_tx: mpsc::Sender<Vec<f32>>, samples: &[f32]) {
     for chunk in samples.chunks(RECORDING_FEED_CHUNK_SAMPLES) {
         if audio_tx.send(chunk.to_vec()).await.is_err() {
-            warn!("The test alert's recording closed before its narration was written.");
+            warn!("A synthetic alert's recording closed before its narration was written.");
             return;
         }
     }
 }
 
-/// Runs the configured TTS engine over the test alert's script and says plainly how it went, so
-/// every engine can be checked on demand instead of by waiting for a CAP alert without audio.
-async fn narrate_test_alert(config: &Config) -> Option<Vec<f32>> {
+/// An alert this listener sends itself rather than receives: the dashboard's test alert, or one
+/// an operator originated.
+enum SyntheticAlert {
+    Test,
+    Originated(origination::Prepared),
+}
+
+impl SyntheticAlert {
+    fn label(&self) -> &'static str {
+        match self {
+            SyntheticAlert::Test => "Test alert",
+            SyntheticAlert::Originated(_) => "Originated alert",
+        }
+    }
+
+    fn stream_id(&self) -> &'static str {
+        match self {
+            SyntheticAlert::Test => TEST_ALERT_STREAM_ID,
+            SyntheticAlert::Originated(_) => origination::STREAM_ID,
+        }
+    }
+
+    /// What the alert manager takes: event, locations, originator, header, purge time, stream.
+    fn pipeline_entry(
+        &self,
+        config: &Config,
+    ) -> (String, String, String, String, Duration, String) {
+        match self {
+            SyntheticAlert::Test => (
+                TEST_ALERT_EVENT.to_string(),
+                String::new(),
+                "EAS".to_string(),
+                build_test_alert_header(&config.watched_fips),
+                Duration::from_secs(15 * 60),
+                TEST_ALERT_STREAM_ID.to_string(),
+            ),
+            SyntheticAlert::Originated(prepared) => (
+                prepared.origination.event_code.clone(),
+                String::new(),
+                origination::ORIGINATOR.to_string(),
+                prepared.header.clone(),
+                prepared.origination.purge_time(),
+                origination::STREAM_ID.to_string(),
+            ),
+        }
+    }
+}
+
+/// Runs the configured TTS engine over a synthetic alert's script and says plainly how it went,
+/// so every engine can be checked on demand instead of by waiting for a CAP alert without audio.
+async fn narrate_synthetic_alert(config: &Config, alert: &SyntheticAlert) -> Option<Vec<f32>> {
+    let label = alert.label();
     let engine = config.tts_engine.as_str();
     let model = config.tts_model.as_deref().unwrap_or("default");
     info!(
         engine,
-        model, "Narrating the test alert with the configured TTS engine"
+        model,
+        "Narrating the {} with the configured TTS engine",
+        label.to_lowercase()
     );
 
     let started = std::time::Instant::now();
-    let outcome = tokio::time::timeout(
-        TEST_ALERT_TTS_TIMEOUT,
-        cap::synthesize_test_alert_narration(config),
-    )
-    .await;
+    let synthesis = async {
+        match alert {
+            SyntheticAlert::Test => cap::synthesize_test_alert_narration(config).await,
+            SyntheticAlert::Originated(prepared) => {
+                let script = origination::spoken_script(config, prepared);
+                cap::synthesize_origination_narration(
+                    config,
+                    &script,
+                    &prepared.origination.event_code,
+                )
+                .await
+            }
+        }
+    };
+    let outcome = tokio::time::timeout(SYNTHETIC_TTS_TIMEOUT, synthesis).await;
 
     let (sample_rate, samples) = match outcome {
         Ok(Ok(Some(audio))) => audio,
         Ok(Ok(None)) => {
             warn!(
-                "Test alert TTS FAILED with {}: the engine produced no audio (see the warnings \
-                 above for what it reported). The test alert is being sent without narration.",
-                engine
+                "{} TTS FAILED with {}: the engine produced no audio (see the warnings above for \
+                 what it reported). It is being sent without narration.",
+                label, engine
             );
             return None;
         }
         Ok(Err(err)) => {
             warn!(
-                "Test alert TTS FAILED with {}: {:#}. The test alert is being sent without \
-                 narration.",
-                engine, err
+                "{} TTS FAILED with {}: {:#}. It is being sent without narration.",
+                label, engine, err
             );
             return None;
         }
         Err(_) => {
             warn!(
-                "Test alert TTS FAILED with {}: no result within {}s, so the engine looks hung. \
-                 The test alert is being sent without narration.",
+                "{} TTS FAILED with {}: no result within {}s, so the engine looks hung. It is \
+                 being sent without narration.",
+                label,
                 engine,
-                TEST_ALERT_TTS_TIMEOUT.as_secs()
+                SYNTHETIC_TTS_TIMEOUT.as_secs()
             );
             return None;
         }
@@ -1048,7 +1122,8 @@ async fn narrate_test_alert(config: &Config) -> Option<Vec<f32>> {
     match recording::pcm_for_recording(&samples, sample_rate) {
         Ok(pcm) => {
             info!(
-                "Test alert TTS OK with {}: {:.1}s of {} Hz audio in {:.1}s.",
+                "{} TTS OK with {}: {:.1}s of {} Hz audio in {:.1}s.",
+                label,
                 engine,
                 samples.len() as f64 / sample_rate as f64,
                 sample_rate,
@@ -1058,25 +1133,32 @@ async fn narrate_test_alert(config: &Config) -> Option<Vec<f32>> {
         }
         Err(err) => {
             warn!(
-                "Test alert TTS with {} produced audio that could not be converted for the \
-                 recording: {:#}",
-                engine, err
+                "{} TTS with {} produced audio that could not be converted for the recording: \
+                 {:#}",
+                label, engine, err
             );
             None
         }
     }
 }
 
-async fn run_test_alert_handler(
+async fn run_synthetic_alert_handler(
     mut config: Config,
     tx: mpsc::Sender<(String, String, String, String, Duration, String)>,
     nnnn_tx: broadcast::Sender<String>,
     recording_state: Arc<Mutex<HashMap<String, RecordingState>>>,
     mut reload_rx: broadcast::Receiver<Config>,
-    mut requests: mpsc::Receiver<()>,
+    mut test_requests: mpsc::Receiver<()>,
+    mut originations: mpsc::Receiver<origination::Prepared>,
 ) -> Result<()> {
-    while requests.recv().await.is_some() {
-        // Take any reload since the last test, so switching engines and testing again just works.
+    loop {
+        let alert = tokio::select! {
+            Some(()) = test_requests.recv() => SyntheticAlert::Test,
+            Some(prepared) = originations.recv() => SyntheticAlert::Originated(prepared),
+            else => break,
+        };
+
+        // Take any reload since the last one, so switching engines and testing again just works.
         loop {
             match reload_rx.try_recv() {
                 Ok(newer) => config = newer,
@@ -1085,82 +1167,138 @@ async fn run_test_alert_handler(
             }
         }
 
-        // A test sent straight after another must not land in the previous one's recording.
-        if !wait_for_recording_to_close(
-            &recording_state,
-            TEST_ALERT_STREAM_ID,
-            TEST_ALERT_RECORDING_WAIT,
-        )
-        .await
-        {
-            warn!("The previous test alert is still recording; this one will not get its own.");
-        }
-
-        let raw_header = build_test_alert_header();
-        info!("Manual test alert triggered: {}", raw_header);
-
-        let alert = (
-            "RWT".to_string(),
-            String::new(),
-            "EAS".to_string(),
-            raw_header,
-            Duration::from_secs(15 * 60),
-            TEST_ALERT_STREAM_ID.to_string(),
-        );
-
-        if let Err(err) = tx.send(alert).await {
-            warn!("Failed to inject test alert into pipeline: {}", err);
-            continue;
-        }
-
-        // The alert is on the dashboard by now; the narration fills its recording's empty body.
-        let narration = narrate_test_alert(&config).await;
-
-        match wait_for_recording_sender(
-            &recording_state,
-            TEST_ALERT_STREAM_ID,
-            TEST_ALERT_RECORDING_WAIT,
-        )
-        .await
-        {
-            Some(audio_tx) => {
-                if let Some(samples) = narration {
-                    feed_recording(audio_tx, &samples).await;
-                }
-            }
-            None => warn!(
-                "The test alert was not recorded -- a filter or the duplicate check dropped it -- \
-                 so there was nowhere to put its narration."
-            ),
-        }
-
-        // A synthetic alert never produces the NNNN that ends a recording, so one is sent. The
-        // recording is known to be open by now, so it cannot be missed.
-        if let Err(err) = nnnn_tx.send(TEST_ALERT_STREAM_ID.to_string()) {
-            warn!("Failed to broadcast synthetic NNNN for test alert: {}", err);
-        }
+        send_synthetic_alert(&config, &tx, &nnnn_tx, &recording_state, alert).await;
     }
 
     Ok(())
+}
+
+async fn send_synthetic_alert(
+    config: &Config,
+    tx: &mpsc::Sender<(String, String, String, String, Duration, String)>,
+    nnnn_tx: &broadcast::Sender<String>,
+    recording_state: &Mutex<HashMap<String, RecordingState>>,
+    alert: SyntheticAlert,
+) {
+    let label = alert.label();
+    let stream_id = alert.stream_id();
+
+    // One sent straight after another must not land in the previous one's recording.
+    if !wait_for_recording_to_close(recording_state, stream_id, SYNTHETIC_RECORDING_WAIT).await {
+        warn!(
+            "The previous {} is still recording; this one will not get its own.",
+            label.to_lowercase()
+        );
+    }
+
+    let entry = alert.pipeline_entry(config);
+    info!("{} triggered: {}", label, entry.3);
+
+    if let Err(err) = tx.send(entry).await {
+        warn!(
+            "Failed to inject {} into pipeline: {}",
+            label.to_lowercase(),
+            err
+        );
+        return;
+    }
+
+    // The alert is on the dashboard by now; the narration fills its recording's empty body.
+    let narration = narrate_synthetic_alert(config, &alert).await;
+
+    match wait_for_recording_sender(recording_state, stream_id, SYNTHETIC_RECORDING_WAIT).await {
+        Some(audio_tx) => {
+            if let Some(samples) = narration {
+                feed_recording(audio_tx, &samples).await;
+            }
+        }
+        None => warn!(
+            "The {} was not recorded -- a filter or the duplicate check dropped it -- so there \
+             was nowhere to put its narration.",
+            label.to_lowercase()
+        ),
+    }
+
+    // A synthetic alert never produces the NNNN that ends a recording, so one is sent. The
+    // recording is known to be open by now, so it cannot be missed.
+    if let Err(err) = nnnn_tx.send(stream_id.to_string()) {
+        warn!(
+            "Failed to broadcast synthetic NNNN for {}: {}",
+            label.to_lowercase(),
+            err
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn watched(codes: &[&str]) -> HashSet<String> {
+        codes.iter().map(|code| code.to_string()).collect()
+    }
+
     #[test]
-    fn test_alert_header_is_a_valid_decodable_rwt() {
-        let header = build_test_alert_header();
-        assert!(header.starts_with("ZCZC-EAS-RWT-000000+0015-"));
+    fn test_alert_header_is_a_valid_decodable_dmo_for_the_watched_codes() {
+        let header = build_test_alert_header(&watched(&["031109", "031055"]));
+        assert!(
+            header.starts_with("ZCZC-EAS-DMO-031055-031109+0015-"),
+            "{header}"
+        );
         assert!(header.ends_with("-EASLSTNR-"));
 
         let parsed_json =
             crate::e2t_ng::parse_header_json(&header).expect("test alert header should parse");
-        assert!(parsed_json.contains("RWT"));
-        assert!(parsed_json.contains("000000"));
+        assert!(parsed_json.contains("DMO"));
 
         crate::header::generate_same_header_samples(&header, 44_100, 0.5)
             .expect("test alert header should generate SAME samples");
+    }
+
+    #[test]
+    fn test_alert_never_goes_to_the_national_code() {
+        for monitored in [&["000000"][..], &[][..]] {
+            let header = build_test_alert_header(&watched(monitored));
+            assert!(
+                header.starts_with("ZCZC-EAS-DMO-099999+0015-"),
+                "{monitored:?}: {header}"
+            );
+        }
+        let header = build_test_alert_header(&watched(&["000000", "031055"]));
+        assert!(header.starts_with("ZCZC-EAS-DMO-031055+0015-"), "{header}");
+    }
+
+    #[test]
+    fn synthetic_alerts_travel_under_their_own_labels() {
+        let config = Config::safe_internal_defaults();
+        let (event, _, originator, header, purge, stream) =
+            SyntheticAlert::Test.pipeline_entry(&config);
+        assert_eq!(
+            (event.as_str(), originator.as_str(), stream.as_str()),
+            ("DMO", "EAS", TEST_ALERT_STREAM_ID)
+        );
+        assert!(header.ends_with("-EASLSTNR-"));
+        assert_eq!(purge, Duration::from_secs(15 * 60));
+
+        let prepared = origination::OriginationRequest {
+            event: "ADR".to_string(),
+            locations: vec!["031055".to_string()],
+            duration: "0045".to_string(),
+            message: None,
+        }
+        .validate()
+        .expect("valid")
+        .prepare(chrono::Utc::now());
+        let expected_header = prepared.header.clone();
+        let originated = SyntheticAlert::Originated(prepared);
+        assert_eq!(originated.stream_id(), origination::STREAM_ID);
+        let (event, _, originator, header, purge, stream) = originated.pipeline_entry(&config);
+        assert_eq!(
+            (event.as_str(), originator.as_str(), stream.as_str()),
+            ("ADR", "EAS", origination::STREAM_ID)
+        );
+        assert_eq!(header, expected_header);
+        assert_eq!(purge, Duration::from_secs(45 * 60));
     }
 
     #[tokio::test]

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Originate an Alert</title>
+        <link rel="icon" href="/favicon.ico" />
+        <link rel="stylesheet" href="/style.css" />
+        <link rel="stylesheet" href="/config-form.css" />
+    </head>
+    <body>
+        <header>
+            <h1><img src="assets/favicon-96x96.png" alt="EAS Logo" class="logo" />Originate an Alert</h1>
+            <div id="header-right">
+                <div id="logout-container">
+                    <a class="custom-button" href="/index.html">Back to Dashboard</a>
+                    <a class="custom-button" href="#" id="logoutLink">Logout</a>
+                </div>
+            </div>
+        </header>
+        <div class="notice notice-deprecation originate-notice" role="alert">
+            <span class="notice-badge">Not an official alert</span>
+            <span class="notice-body">
+                Alerts sent from this page are <strong>originated by EAS Listener</strong> and are
+                <strong>not official emergency alerts</strong>. Each one says so: aloud at the start
+                and end of its audio, in its on-screen text, on the dashboard, in notifications and
+                in the archive. Only tests, administrative messages and statements can be
+                originated, always as <code>EAS</code> from <code>EASLSTNR</code>.
+            </span>
+        </div>
+        <main class="originate-page">
+            <section id="originateSection">
+                <h2>Alert</h2>
+                <form id="originateForm" class="originate-form" novalidate>
+                    <label class="originate-field">
+                        <span>Event</span>
+                        <select id="originateEvent" class="cfg-input" required></select>
+                    </label>
+                    <label class="originate-field">
+                        <span>Location codes</span>
+                        <textarea id="originateLocations" class="cfg-input cfg-mono" rows="2" placeholder="031055 031109" spellcheck="false"></textarea>
+                        <span class="smalltext" id="originateLocationsHelp">Six-digit SAME codes, separated by spaces or commas.</span>
+                    </label>
+                    <label class="originate-field">
+                        <span>Duration</span>
+                        <select id="originateDuration" class="cfg-input" required></select>
+                    </label>
+                    <label class="originate-field">
+                        <span>Message (optional, read aloud after the alert sentence)</span>
+                        <textarea id="originateMessage" class="cfg-input" rows="4"></textarea>
+                        <span class="smalltext" id="originateMessageCount"></span>
+                    </label>
+                    <p class="smalltext" id="originateRelay"></p>
+                    <div class="originate-actions">
+                        <button type="submit" class="custom-button" id="previewButton">Preview</button>
+                    </div>
+                </form>
+                <div id="originateStatus" class="originate-status" role="status" hidden></div>
+            </section>
+            <section id="previewSection" hidden>
+                <h2>Preview</h2>
+                <article class="alert-card originate-preview">
+                    <div class="originated-badge">Originated by EAS Listener &mdash; not an official alert</div>
+                    <div class="event-code" id="previewEvent"></div>
+                    <div class="meta">
+                        <div><strong>SAME header:</strong><pre id="previewHeader"></pre></div>
+                        <br>
+                        <div><strong>On-screen text:</strong><pre id="previewText"></pre></div>
+                        <br>
+                        <div><strong>Spoken:</strong><pre id="previewScript"></pre></div>
+                    </div>
+                </article>
+                <label class="originate-confirm">
+                    <input type="checkbox" id="originateConfirm" />
+                    I understand this alert is originated by EAS Listener and is not an official alert.
+                </label>
+                <div class="originate-actions">
+                    <button type="button" class="custom-button cfg-primary" id="sendButton" disabled>Originate alert</button>
+                </div>
+            </section>
+        </main>
+        <script>window.API_BASE = window.location.host;</script>
+        <script src="shared.js"></script>
+        <script src="originate.js"></script>
+    </body>
+</html>
