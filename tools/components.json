@@ -203,33 +203,33 @@
             "project_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "source_url": "https://github.com/wagwan-piffting-blud/ENDEC_Dave",
             "github": "wagwan-piffting-blud/ENDEC_Dave",
-            "release_tag": "v2026.12.05",
+            "release_tag": "v2026.12.12.4",
             "install": "binary",
             "feature": "TTS_ENGINE \"loquendo\".",
             "platforms": {
                 "windows-x86_64": {
                     "asset": "loqdave-windows-amd64.exe",
-                    "sha256": "e721fa24f731f454815e96574915f8c2dcc3205af167544ab754a7d1b5a2752c"
+                    "sha256": "789cf375ae6dcbea5f6495162b06ef0a3d005fb70d12425dda528eeab09ca7a3"
                 },
                 "linux-x86_64": {
                     "asset": "loqdave-linux-amd64",
-                    "sha256": "d44f9eb5ba399c85bc0e79f22ef419dc0a4880a9d15b3a2115413a4720dd7f61"
+                    "sha256": "366e94c0632afed2e677aa4405b2795bdbe6a3492bda04254fe3c95dada4173d"
                 },
                 "linux-aarch64": {
                     "asset": "loqdave-linux-arm64",
-                    "sha256": "fad56bb76dfb2894ca04880605819a725ef921b62cfdff49a2f66b8ea009b72a"
+                    "sha256": "7b8afcef043b9dfc4b8825314ca98dee0b66a5c92e562bbdc746b0f69b39c0e6"
                 },
                 "linux-armv7": {
                     "asset": "loqdave-linux-armv7",
-                    "sha256": "83c811023b8648f368b61097b4b67eaab883ccb6d561ac2a5989e85066ccac1c"
+                    "sha256": "9298313d91831daf42b298b687d61af6993e16c903877677c7edc1a64b9d0ca9"
                 },
                 "macos-aarch64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
+                    "sha256": "4dc317de278c4543b68cbb205b56a9b9a9174bb5a60252b2d8280b804a99033e"
                 },
                 "macos-x86_64": {
                     "asset": "loqdave-macos-universal",
-                    "sha256": "ad40ccb449cfe97e94d21d8024a4c2f66a99371d78b43ddbb9be653428fd70df"
+                    "sha256": "4dc317de278c4543b68cbb205b56a9b9a9174bb5a60252b2d8280b804a99033e"
                 }
             }
         },
