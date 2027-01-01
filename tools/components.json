@@ -14,8 +14,8 @@
             "github": "BtbN/FFmpeg-Builds",
             "track": "^autobuild-",
             "retained": "month-end",
-            "version": "n8.1.3-1018-g945159fc5b",
-            "release_tag": "autobuild-2026-11-30-12-45",
+            "version": "n8.1.4-54-gc9f829d653",
+            "release_tag": "autobuild-2026-12-31-12-43",
             "install": "archive",
             "system_packages": {
                 "apt-get": "ffmpeg",
@@ -28,17 +28,17 @@
             "platforms": {
                 "windows-x86_64": {
                     "asset": "ffmpeg-{version}-win64-lgpl-8.1.zip",
-                    "sha256": "a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc",
+                    "sha256": "9b5ca5410a48a9c43db0eb87b39caf9256651d088aa63cb5fa4fc2dfa91391a2",
                     "archive": "zip"
                 },
                 "linux-x86_64": {
                     "asset": "ffmpeg-{version}-linux64-lgpl-8.1.tar.xz",
-                    "sha256": "254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e",
+                    "sha256": "935863fe4aa505d11892c08e390f50d73072487528ecaede0d11d03d48311d7b",
                     "archive": "tar.xz"
                 },
                 "linux-aarch64": {
                     "asset": "ffmpeg-{version}-linuxarm64-lgpl-8.1.tar.xz",
-                    "sha256": "7bb6b61d7b6883f65ad77a674872e2884cbac6de4537bea9d7c99c99642c207c",
+                    "sha256": "d107c68f61b17d1ed4594892a617bbaa55a25dc47148e22a2a0f47acf032e615",
                     "archive": "tar.xz"
                 }
             }
